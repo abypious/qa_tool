@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Google Sans", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --color-canvas: #f8fafd;
+  --color-surface: #ffffff;
+  --color-line: #dadce0;
+  --color-ink: #1f1f1f;
+  --color-muted: #444746;
+  --color-faint: #747775;
+  --color-primary: #0b57d0;
+  --color-primary-soft: #c2e7ff;
+  --color-pill: #e9eef6;
+  --color-hover: #f1f4f9;
+  --color-pass: #137333;
+  --color-pass-soft: #e6f4ea;
+  --color-part: #7f6000;
+  --color-part-soft: #fef7e0;
+  --color-fail: #a50e0e;
+  --color-fail-soft: #fce8e6;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-canvas text-ink antialiased; font-size: 14px; }
+textarea { resize: vertical; }
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }

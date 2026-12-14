@@ -1,0 +1,116 @@
+import ExcelJS from 'exceljs'
+import { buildSheet, COLUMNS, STATUS_COLORS } from './sheetModel.ts'
+import { STATUSES, TEST_TYPES, sheetFileName, type QaDoc } from './types.ts'
+
+/** Writes the QA workbook in the team's current layout (Sheet1 = test cases, Sheet2.. = evidence). */
+
+const FONT = 'Arial'
+const medium = { style: 'medium' as const, color: { argb: 'FF000000' } }
+const thin = { style: 'thin' as const, color: { argb: 'FF999999' } }
+const box = { top: medium, left: medium, bottom: medium, right: medium }
+const fill = (rgb: string): ExcelJS.Fill => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${rgb}` } })
+
+export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
+  const model = buildSheet(doc)
+  const wb = new ExcelJS.Workbook()
+  wb.creator = 'QA Tool'
+  wb.created = new Date()
+
+  const ws = wb.addWorksheet('Sheet1', { views: [{ state: 'frozen', ySplit: 6 }] })
+  ws.columns = [12, 18, 34, 34, 60, 16, 34, 26, 14].map((width) => ({ width }))
+
+  // Header block (rows 1-4)
+  model.header.forEach(([label, value], i) => {
+    const r = i + 1
+    const a = ws.getCell(r, 1)
+    a.value = label
+    a.font = { name: FONT, size: 14, bold: true }
+    a.fill = fill('B6D7A8')
+    a.alignment = { vertical: 'top', wrapText: true }
+    a.border = box
+    ws.mergeCells(r, 2, r, 9)
+    const b = ws.getCell(r, 2)
+    b.value = label === 'Ticket No' && /^\d+$/.test(value.trim()) ? Number(value) : value
+    b.font = { name: FONT, size: 14, bold: true }
+    b.fill = fill('FFF2CC')
+    b.alignment = { horizontal: 'left', vertical: 'top', wrapText: true }
+    b.border = box
+  })
+
+  // Title row
+  ws.mergeCells(5, 1, 5, 9)
+  const title = ws.getCell(5, 1)
+  title.value = 'TEST CASES'
+  title.font = { name: FONT, size: 18, bold: true }
+  title.fill = fill('6D9EEB')
+  title.alignment = { horizontal: 'center', vertical: 'top' }
+  title.border = box
+
+  // Column headings
+  COLUMNS.forEach((h, i) => {
+    const c = ws.getCell(6, i + 1)
+    c.value = h
+    c.font = { name: FONT, bold: true }
+    c.fill = fill('CFE2F3')
+    c.alignment = { vertical: 'top', wrapText: true }
+    c.border = box
+  })
+
+  // Test cases
+  const first = 7
+  model.rows.forEach((row, i) => {
+    const r = first + i
+    const values = [row.stepLabel ?? null, row.tcId, row.input, row.expected, row.actual, row.status, row.apiUsed ?? null, row.remarks, row.testType]
+    values.forEach((v, ci) => {
+      const c = ws.getCell(r, ci + 1)
+      if (v !== null) c.value = v
+      c.font = { name: FONT, bold: ci === 0 }
+      c.alignment = { vertical: 'top', wrapText: true, horizontal: ci === 0 ? 'center' : undefined }
+      c.border = { top: thin, left: thin, bottom: thin, right: thin }
+    })
+    if (row.status) {
+      const c = ws.getCell(r, 6)
+      c.fill = fill(STATUS_COLORS[row.status].fill)
+      c.font = { name: FONT, bold: true, color: { argb: `FF${STATUS_COLORS[row.status].text}` } }
+    }
+    if (row.stepSpan > 1) ws.mergeCells(r, 1, r + row.stepSpan - 1, 1)
+    if (row.apiSpan > 1 && row.apiUsed) ws.mergeCells(r, 7, r + row.apiSpan - 1, 7)
+  })
+
+  const last = Math.max(first, first + model.rows.length - 1) + 10 // room for extra rows added in Sheets
+  // One range per column (per-cell validations get squeezed into overlapping ranges by exceljs).
+  const dv = (ws as unknown as { dataValidations: { add: (range: string, v: ExcelJS.DataValidation) => void } }).dataValidations
+  dv.add(`F${first}:F${last}`, { type: 'list', allowBlank: true, formulae: [`"${STATUSES.join(',')}"`] })
+  dv.add(`I${first}:I${last}`, { type: 'list', allowBlank: true, formulae: [`"${TEST_TYPES.join(',')}"`] })
+
+  // Evidence sheets
+  for (const ev of model.evidence) {
+    const s = wb.addWorksheet(ev.name)
+    s.getColumn(1).width = 160
+    const head = s.getCell(1, 1)
+    head.value = ev.title
+    head.font = { name: FONT, bold: true, size: 12 }
+    let row = 2 // 0-based anchor row for images
+    for (const img of ev.images) {
+      const ext = img.dataUrl.startsWith('data:image/jpeg') ? 'jpeg' : 'png'
+      const id = wb.addImage({ base64: img.dataUrl, extension: ext })
+      const scale = Math.min(1, 1100 / img.width)
+      const w = Math.round(img.width * scale)
+      const h = Math.round(img.height * scale)
+      s.addImage(id, { tl: { col: 0, row }, ext: { width: w, height: h } })
+      row += Math.ceil(h / 20) + 2 // default row ≈ 20 px
+    }
+  }
+
+  const buf = await wb.xlsx.writeBuffer()
+  return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+}
+
+export async function downloadWorkbook(doc: QaDoc) {
+  const blob = await buildWorkbook(doc)
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = `${sheetFileName(doc)}.xlsx`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
