@@ -10,15 +10,20 @@
     "build": "tsc -p . && tsc -p tsconfig.server.json && vite build",
     "test": "vitest run",
     "sftp:check": "tsx --env-file=.env server/probe.ts",
-    "clients:import": "tsx --env-file=.env server/import-clients.ts"
+    "clients:import": "tsx --env-file=.env server/import-clients.ts",
+    "postinstall": "node scripts/copy-ocr.mjs",
+    "predev": "node scripts/copy-ocr.mjs"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
     "exceljs": "^4.4.0",
     "fastify": "^5.12.9",
+    "jszip": "^3.10.2",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "ssh2-sftp-client": "^12.1.1"
+    "ssh2-sftp-client": "^12.1.1",
+    "tesseract.js": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

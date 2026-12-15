@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight, Sparkles } from 'lucide-react'
 import { go } from '../App.tsx'
-import { Button, Dialog, Field, inputCls, AutoText } from '../components/ui.tsx'
+import { Button, Dialog, Field, inputCls, AutoText, OwnerSelect } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
 import { presetById, stepFromPreset } from '../lib/library.ts'
 import { loadClients } from '../lib/clients.ts'
 import { saveDoc } from '../lib/store.ts'
-import { today, uid, type QaDoc } from '../lib/types.ts'
+import { DEFAULT_OWNER, sheetFileName, today, uid, type QaDoc } from '../lib/types.ts'
+import { dupKey } from '../lib/dupes.ts'
 
 /** Accepts a pasted file name too: "STCD_X_To_Y_Dev_11-12-2026.xlsx" → "X_To_Y_Dev" (+ its date). */
 export function normalizeName(raw: string): { name: string; date?: string } {
@@ -16,9 +17,10 @@ export function normalizeName(raw: string): { name: string; date?: string } {
   return { name, date: m?.[1] }
 }
 
-export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: () => void }) {
+export function NewQaDialog({ clients, existing = [], onClose }: { clients: string[]; existing?: QaDoc[]; onClose: () => void }) {
   const [ticketNo, setTicketNo] = useState('')
   const [client, setClient] = useState('')
+  const [owner, setOwner] = useState(DEFAULT_OWNER)
   const [rawName, setRawName] = useState('')
   const [flowOverride, setFlowOverride] = useState('')
   const [notes, setNotes] = useState('')
@@ -49,7 +51,7 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
         return s
       })
       const now = new Date().toISOString()
-      const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: name, flow, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
+      const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: name, flow, owner, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
       await saveDoc(doc)
       go({ page: 'qa', id: doc.id })
     } catch (e) {
@@ -58,6 +60,7 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
     }
   }
 
+  const twin = name ? existing.find((d) => dupKey(d) === dupKey({ interfaceName: name }) && (!ticketNo.trim() || !d.ticketNo || d.ticketNo === ticketNo.trim())) : undefined
   const ready = name && flow && presets.length > 0
   return (
     <Dialog
@@ -69,7 +72,7 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
       </>}
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <Field label="Ticket No (Redmine)">
             <input autoFocus className={inputCls} value={ticketNo} onChange={(e) => setTicketNo(e.target.value)} placeholder="86326" inputMode="numeric" />
           </Field>
@@ -77,11 +80,19 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
             <input className={inputCls} value={client} onChange={(e) => setClient(e.target.value)} placeholder="UTCL_Ultra Tech" list="known-clients" />
             <datalist id="known-clients">{known.map((c) => <option key={c} value={c} />)}</datalist>
           </Field>
+          <Field label="Owner"><OwnerSelect value={owner} onChange={setOwner} /></Field>
         </div>
         <Field label="Interface name" hint="You can paste the full file name too (STCD_…_Dev_11-12-2026.xlsx).">
           <input className={inputCls} value={rawName} onChange={(e) => setRawName(e.target.value)} placeholder="Calls_Report_19833_To_UltraTech_DataLake_File_Dev" />
         </Field>
 
+        {twin && (
+          <div className="flex items-center gap-3 rounded-2xl bg-part-soft/70 p-3 text-sm">
+            <AlertTriangle size={18} className="shrink-0 text-part" />
+            <span className="flex-1">A QA sheet for this interface already exists: <b>{sheetFileName(twin)}</b></span>
+            <Button variant="primary" onClick={() => go({ page: 'qa', id: twin.id })}>Open it</Button>
+          </div>
+        )}
         {name && (
           <div className="rounded-2xl bg-canvas p-4">
             {det.ok ? (

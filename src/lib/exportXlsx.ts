@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import { buildSheet, COLUMNS, STATUS_COLORS } from './sheetModel.ts'
 import { STATUSES, TEST_TYPES, type QaDoc } from './types.ts'
 
@@ -68,6 +69,12 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
       c.alignment = { vertical: 'top', wrapText: true, horizontal: ci === 0 ? 'center' : undefined }
       c.border = { top: thin, left: thin, bottom: thin, right: thin }
     })
+    if (row.evidenceSheet) {
+      // Clicking the ACTUAL OUTPUT cell opens the case's screenshot sheet.
+      const c = ws.getCell(r, 5)
+      c.value = { text: row.actual, hyperlink: `#'${row.evidenceSheet}'!A1`, tooltip: `Open ${row.evidenceSheet}` }
+      c.font = { name: FONT, color: { argb: 'FF1155CC' }, underline: true }
+    }
     if (row.status) {
       const c = ws.getCell(r, 6)
       c.fill = fill(STATUS_COLORS[row.status].fill)
@@ -84,12 +91,14 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
   dv.add(`I${first}:I${last}`, { type: 'list', allowBlank: true, formulae: [`"${TEST_TYPES.join(',')}"`] })
 
   // Evidence sheets
+  const rowOf = new Map(model.rows.map((row, i) => [row.caseId, first + i]))
   for (const ev of model.evidence) {
     const s = wb.addWorksheet(ev.name)
     s.getColumn(1).width = 160
     const head = s.getCell(1, 1)
-    head.value = ev.title
-    head.font = { name: FONT, bold: true, size: 12 }
+    // The title links back to the test case row on Sheet1.
+    head.value = { text: `${ev.title}   ← back to Sheet1`, hyperlink: `#'Sheet1'!E${rowOf.get(ev.caseId) ?? first}`, tooltip: 'Back to the test case' }
+    head.font = { name: FONT, bold: true, size: 12, color: { argb: 'FF1155CC' }, underline: true }
     let row = 2 // 0-based anchor row for images
     for (const img of ev.images) {
       const ext = img.dataUrl.startsWith('data:image/jpeg') ? 'jpeg' : 'png'
@@ -102,8 +111,33 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
     }
   }
 
-  const buf = await wb.xlsx.writeBuffer()
-  return new Blob([buf as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  const buf = await internalLinks(await wb.xlsx.writeBuffer() as ArrayBuffer)
+  return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+}
+
+/**
+ * exceljs writes links to other sheets both as a location and as an "external" relationship ("#'Sheet2'!A1"),
+ * which Google Sheets may open as a broken URL. Rewrite them as plain in-workbook links: location="'Sheet2'!A1".
+ */
+async function internalLinks(buf: ArrayBuffer): Promise<ArrayBuffer> {
+  const zip = await JSZip.loadAsync(buf)
+  for (const path of Object.keys(zip.files).filter((f) => /^xl\/worksheets\/sheet\d+\.xml$/.test(f))) {
+    const relsPath = path.replace('worksheets/', 'worksheets/_rels/') + '.rels'
+    const rels = await zip.file(relsPath)?.async('string')
+    if (!rels) continue
+    const internal = new Set<string>()
+    const keptRels = rels.replace(/<Relationship [^>]*?Id="(rId\d+)"[^>]*?Target="#[^"]*"[^>]*?\/>/g, (_m, id: string) => { internal.add(id); return '' })
+    if (!internal.size) continue
+    let xml = await zip.file(path)!.async('string')
+    xml = xml.replace(/<hyperlink ([^>]*?)\/>/g, (m, attrs: string) => {
+      const id = /r:id="(rId\d+)"/.exec(attrs)?.[1]
+      if (!id || !internal.has(id)) return m
+      return `<hyperlink ${attrs.replace(/\s*r:id="rId\d+"/, '').replace(/location="#/, 'location="')}/>`
+    })
+    zip.file(path, xml)
+    zip.file(relsPath, keptRels)
+  }
+  return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' })
 }
 
 export function downloadBlob(blob: Blob, fileName: string) {

@@ -1,5 +1,6 @@
 import { presetById } from './library.ts'
 import { maskSecrets } from './mask.ts'
+import { normalizeApiUsed } from './clean.ts'
 import type { Evidence, QaDoc, Status, TestType } from './types.ts'
 
 /**
@@ -11,6 +12,7 @@ export const COLUMNS = ['STEP NO', 'TEST CASE ID', 'INPUT', 'EXPECTED OUTPUT', '
 
 export interface SheetRow {
   caseId: string
+  stepId: string
   /** Text for the merged STEP NO cell; only on the step's first row. */
   stepLabel?: string
   stepSpan: number
@@ -18,6 +20,8 @@ export interface SheetRow {
   input: string
   expected: string
   actual: string
+  /** Evidence sheet holding this case's screenshots: the ACTUAL OUTPUT cell links to it. */
+  evidenceSheet?: string
   status: Status
   /** Text for the merged API USED cell; only on the step's first row. */
   apiUsed?: string
@@ -53,27 +57,33 @@ export function buildSheet(doc: QaDoc): SheetModel {
 
   for (const step of doc.steps) {
     if (!step.cases.length) continue
-    const numbered = presetById(step.presetId)?.numbered ?? true
+    const preset = presetById(step.presetId)
+    const numbered = preset?.numbered ?? true
+    const apiUsed = maskSecrets(normalizeApiUsed(step.apiUsed, preset?.apiLabel ?? ''))
     if (numbered) stepNo++
     const span = step.cases.length
     step.cases.forEach((c, i) => {
       const images = c.evidence.map((id) => byId.get(id)).filter((e): e is Evidence => !!e)
       let actual = maskSecrets(c.actual.trim())
+      let evidenceSheet: string | undefined
       if (images.length) {
         const name = `Sheet${evidence.length + 2}`
         evidence.push({ name, caseId: c.id, title: `${c.tcId} — ${c.input || c.expected}`.trim(), images })
+        evidenceSheet = name
         actual = actual ? `${actual}\n\n(see ${name})` : name
       }
       rows.push({
         caseId: c.id,
+        stepId: step.id,
         stepLabel: i === 0 ? (numbered ? `${stepNo}\n\n${step.title}` : step.title) : undefined,
         stepSpan: i === 0 ? span : 0,
         tcId: c.tcId,
         input: c.input,
         expected: c.expected,
         actual,
+        evidenceSheet,
         status: c.status,
-        apiUsed: i === 0 ? maskSecrets(step.apiUsed.trim()) : undefined,
+        apiUsed: i === 0 ? apiUsed : undefined,
         apiSpan: i === 0 ? span : 0,
         remarks: c.remarks,
         testType: c.testType,

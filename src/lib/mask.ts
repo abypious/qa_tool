@@ -28,6 +28,9 @@ export function maskSecrets(text: string): string {
   // Header: Authorization: Bearer abc / Basic abc
   out = out.replace(/(Authorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"',]+)/gi, (_m, pre: string) => `${pre}${STARS}`)
 
+  // Labelled lines: "Password: abc"
+  out = out.replace(/^(\s*(?:password|passwd|pwd)\s*:\s*)(\S.*)$/gim, (m, pre: string, v: string) => (/^\*+$/.test(v.trim()) ? m : `${pre}${STARS}`))
+
   // SFTP connection strings used in the sheets: user|password|host|port|/path|…
   out = out.replace(/(^|\s)([^|\s]+)\|([^|\s]+)\|([\w.-]+)\|(\d{1,5})\|/gm, (_m, lead: string, user: string, pass: string, host: string, port: string) => {
     const u = user.includes('*') ? user : user.length > 4 ? `${user.slice(0, Math.min(7, user.length - 3))}***` : '***'

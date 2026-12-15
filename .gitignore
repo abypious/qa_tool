@@ -6,3 +6,5 @@ dist
 # Real client QA sheets — never commit
 QA Documents/
 *.xlsx
+public/ocr/
+*.traineddata

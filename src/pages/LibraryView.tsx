@@ -26,7 +26,11 @@ export function LibraryView() {
                   {[...p.cases.map((c) => ({ c, extra: false })), ...p.extras.map((c) => ({ c, extra: true }))].map(({ c, extra }) => (
                     <li key={c.tcId + c.expected} className="flex gap-3">
                       <span className="w-28 shrink-0 font-mono text-xs leading-5 text-primary">{c.tcId}</span>
-                      <span className="flex-1 text-muted">{c.input || c.expected.split('\n')[0] || '(written per interface)'}</span>
+                      <span className="flex-1 text-muted">
+                        {c.input || c.expected.split('\n')[0] || '(written per interface)'}
+                        {c.actual && <span className="ml-2 rounded bg-pass-soft px-1.5 py-0.5 text-[11px] text-pass" title={c.actual}>actual output prefilled</span>}
+                        {c.status && <span className="ml-2 rounded bg-pass-soft px-1.5 py-0.5 text-[11px] text-pass">starts as {c.status}</span>}
+                      </span>
                       <span className="w-20 shrink-0 text-right text-xs text-faint">{extra ? 'optional' : c.testType}</span>
                     </li>
                   ))}

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, MoreVertical, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, MoreVertical, Plus, Trash2, ClipboardPaste } from 'lucide-react'
 import { CaseRow } from './CaseRow.tsx'
 import { PresetIcon } from './PresetIcon.tsx'
 import { DND_STEP } from './LibraryPanel.tsx'
-import { cx, IconButton } from './ui.tsx'
+import { copyKey, DND_CASE } from './CaseRow.tsx'
+import { AutoText, cx, IconButton } from './ui.tsx'
+import { normalizeApiUsed } from '../lib/clean.ts'
 import { blankCase, caseFrom, nextTcId, presetById } from '../lib/library.ts'
 import type { Evidence, Step, TestCase } from '../lib/types.ts'
 
@@ -15,12 +17,19 @@ export interface StepActions {
   removeCase: (caseId: string) => void
   addImages: (caseId: string, files: File[]) => void
   removeImage: (caseId: string, evId: string) => void
+  maskImage: (caseId: string, image: Evidence) => void
   remove: () => void
   duplicate: () => void
+  /** Test cases between steps: drop (move, or copy with Ctrl), copy / paste, duplicate, move to another step. */
+  dropCase: (draggedId: string, beforeCaseId: string | null, copy: boolean) => void
+  copyCase: (caseId: string) => void
+  pasteCase: () => void
+  duplicateCase: (caseId: string) => void
+  moveCaseTo: (caseId: string, stepId: string) => void
   move: (delta: -1 | 1) => void
 }
 
-export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, expanded, onToggleCase, onViewImage, onDragState, actions }: {
+export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, expanded, onToggleCase, onViewImage, onDragState, actions, steps, copied }: {
   step: Step
   number: number | null
   isFirst: boolean
@@ -32,7 +41,12 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
   onViewImage: (e: Evidence) => void
   onDragState: (dragging: boolean) => void
   actions: StepActions
+  /** All steps, for "Move to step". */
+  steps: { id: string; title: string }[]
+  /** TC ID of a copied test case, if any (shows "Paste"). */
+  copied: string | null
 }) {
+  const [endOver, setEndOver] = useState(false)
   const preset = presetById(step.presetId)
   const [menu, setMenu] = useState(false)
   const [addMenu, setAddMenu] = useState(false)
@@ -58,7 +72,7 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
   return (
     <section
       draggable={draggable}
-      onDragStart={(e) => { e.dataTransfer.setData(DND_STEP, step.id); e.dataTransfer.effectAllowed = 'move'; onDragState(true) }}
+      onDragStart={(e) => { if (e.target !== e.currentTarget) return; e.dataTransfer.setData(DND_STEP, step.id); e.dataTransfer.effectAllowed = 'move'; onDragState(true) }}
       onDragEnd={() => { setDraggable(false); onDragState(false) }}
       className="rounded-2xl border border-line bg-surface"
     >
@@ -97,14 +111,29 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
       </header>
 
       {(preset?.apiLabel || step.apiUsed) && (
-        <div className="flex items-center gap-3 border-t border-line px-4 py-2">
-          <span className="w-28 shrink-0 text-xs font-medium text-muted">{preset?.apiLabel || 'API used'}</span>
-          <input
-            value={step.apiUsed}
-            onChange={(e) => actions.setApi(e.target.value)}
-            placeholder={preset?.apiLabel === 'SFTP connection' ? 'user|*****|host|22|/path|New|Processed|InProcess' : 'https://…'}
-            className="h-8 flex-1 rounded-lg border border-line bg-white px-2.5 font-mono text-xs focus:border-primary focus:outline-none"
-          />
+        <div className="flex items-start gap-3 border-t border-line px-4 py-2">
+          <span className="mt-2 w-28 shrink-0 text-xs font-medium text-muted">{preset?.apiLabel || 'API used'}</span>
+          <div className="flex-1">
+            <AutoText
+              value={step.apiUsed}
+              onChange={(e) => actions.setApi(e.target.value)}
+              // Pasted OIP text is cleaned at once: base URL only / labelled SFTP details with the password hidden.
+              onPaste={(e) => {
+                const t = e.currentTarget
+                const pasted = e.clipboardData.getData('text')
+                if (!pasted) return
+                e.preventDefault()
+                const next = t.value.slice(0, t.selectionStart) + pasted + t.value.slice(t.selectionEnd)
+                actions.setApi(normalizeApiUsed(next, preset?.apiLabel ?? ''))
+              }}
+              onBlur={() => {
+                const clean = normalizeApiUsed(step.apiUsed, preset?.apiLabel ?? '')
+                if (clean !== step.apiUsed) actions.setApi(clean)
+              }}
+              placeholder={preset?.apiLabel === 'SFTP connection' ? 'Paste user|password|host|port|/path|folders… from OIP' : 'Paste the URL from OIP; settings and parameters are removed'}
+              className="py-1.5 font-mono text-xs"
+            />
+          </div>
         </div>
       )}
 
@@ -120,16 +149,37 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
             onRemove={() => actions.removeCase(c.id)}
             onAddImages={(f) => actions.addImages(c.id, f)}
             onRemoveImage={(id) => actions.removeImage(c.id, id)}
+            onMaskImage={(img) => actions.maskImage(c.id, img)}
             onViewImage={onViewImage}
+            moves={{
+              steps,
+              currentStepId: step.id,
+              onDropCase: (id, copy) => actions.dropCase(id, c.id, copy),
+              onCopy: () => actions.copyCase(c.id),
+              onDuplicate: () => actions.duplicateCase(c.id),
+              onMoveTo: (stepId) => actions.moveCaseTo(c.id, stepId),
+            }}
           />
         ))}
         {!step.cases.length && <p className="px-4 py-3 text-sm text-faint">No test cases — this step is left out of the sheet.</p>}
       </div>
 
-      <div ref={addRef} className="relative border-t border-line px-2 py-1.5">
+      <div
+        ref={addRef}
+        className={cx('relative flex items-center gap-1 border-t border-line px-2 py-1.5', endOver && 'bg-primary-soft/40 shadow-[inset_0_2px_0_var(--color-primary)]')}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes(DND_CASE)) { e.preventDefault(); e.dataTransfer.dropEffect = copyKey(e) ? 'copy' : 'move'; setEndOver(true) } }}
+        onDragLeave={() => setEndOver(false)}
+        onDrop={(e) => { if (!e.dataTransfer.types.includes(DND_CASE)) return; e.preventDefault(); setEndOver(false); actions.dropCase(e.dataTransfer.getData(DND_CASE), null, copyKey(e)) }}
+      >
         <button onClick={() => (extras.length ? setAddMenu(!addMenu) : actions.addCase(blankCase(familyPrefix ? nextTcId(familyPrefix, allTcIds) : '')))} className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-primary hover:bg-hover">
           <Plus size={16} /> Add test case {extras.length > 0 && <ChevronDown size={14} />}
         </button>
+        {copied && (
+          <button onClick={() => actions.pasteCase()} className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium text-primary hover:bg-hover" title="Paste the copied test case at the end of this step">
+            <ClipboardPaste size={16} /> Paste {copied}
+          </button>
+        )}
+        {endOver && <span className="ml-auto pr-2 text-xs text-primary">Drop here to add at the end of this step</span>}
         {addMenu && (
           <div className="absolute bottom-11 left-2 z-20 w-96 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
             {extras.map((x) => (

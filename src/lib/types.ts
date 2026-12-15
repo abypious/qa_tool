@@ -4,6 +4,12 @@ export type Status = '' | (typeof STATUSES)[number]
 export const TEST_TYPES = ['Positive', 'Negative', 'Validation'] as const
 export type TestType = (typeof TEST_TYPES)[number]
 
+/** People who do QA. The first one is the default owner of a new sheet. */
+export const OWNERS = ['Aby Pious', 'Austin Nilavoor', 'Jithin T', 'Sandra', 'Kartheek', 'Vaishishta'] as const
+export const DEFAULT_OWNER: string = OWNERS[0]
+/** Sheets made before owners existed belong to the default owner. */
+export const ownerOf = (doc: Pick<QaDoc, 'owner'>) => doc.owner?.trim() || DEFAULT_OWNER
+
 export interface TestCase {
   id: string
   tcId: string
@@ -44,6 +50,8 @@ export interface QaDoc {
   interfaceName: string
   /** "API to File", "File to API", "API to API", "File to File" */
   flow: string
+  /** Who does this QA (one of OWNERS, or any name). */
+  owner?: string
   /** dd-mm-yyyy, used in the file name */
   date: string
   /** Redmine ticket description / comments pasted by the user. */
@@ -61,6 +69,13 @@ export const today = () => {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()}`
+}
+
+/** Redmine ticket page, e.g. https://greenpine.idc.tarento.com/issues/86526 (only for a ticket number). */
+export const TICKET_BASE = 'https://greenpine.idc.tarento.com/issues/'
+export const ticketUrl = (ticketNo: string): string | null => {
+  const t = ticketNo.trim().replace(/^#/, '')
+  return /^\d+$/.test(t) ? TICKET_BASE + t : null
 }
 
 export const sheetFileName = (doc: Pick<QaDoc, 'interfaceName' | 'date'>) =>

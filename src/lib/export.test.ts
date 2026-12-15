@@ -1,10 +1,12 @@
 import { writeFileSync } from 'node:fs'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import { expect, it } from 'vitest'
 import { detectInterface } from './detect.ts'
 import { buildWorkbook } from './exportXlsx.ts'
 import { stepFromPreset } from './library.ts'
 import { buildSheet } from './sheetModel.ts'
+import { applyLinks, guessPreset, importQaWorkbook, splitStepLabel, stripSheetRefs, toStatus } from './importXlsx.ts'
 import type { QaDoc } from './types.ts'
 
 // 1×1 PNG
@@ -52,7 +54,7 @@ it('writes an .xlsx with merges, dropdowns, masking and an evidence sheet', asyn
   expect(wb.worksheets.map((w) => w.name)).toEqual(['Sheet1', 'Sheet2'])
   const ws = wb.getWorksheet('Sheet1')!
   expect(ws.getCell('A1').value).toBe('Client')
-  expect(ws.getCell('B4').value).toBe(86326)
+  expect(ws.getCell('B4').value).toBe(86326) // plain ticket number; the Redmine link is only in the tool
   expect(ws.getCell('A5').value).toBe('TEST CASES')
   expect(ws.getCell('B7').value).toBe('TC_API_001')
   expect(ws.getCell('F7').value).toBe('Passed')
@@ -61,4 +63,89 @@ it('writes an .xlsx with merges, dropdowns, masking and an evidence sheet', asyn
   expect(ws.getCell('A8').isMerged).toBe(true)
   expect(String(ws.getCell('E7').value)).not.toContain('realtoken123')
   expect(wb.getWorksheet('Sheet2')!.getImages()).toHaveLength(1)
+
+  // The case with a screenshot links to its sheet, and the sheet links back (plain in-workbook links, no external URL).
+  const zip = await JSZip.loadAsync(buf)
+  const s1 = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+  const s2 = await zip.file('xl/worksheets/sheet2.xml')!.async('string')
+  expect(s1).toMatch(/<hyperlink ref="E\d+" tooltip="Open Sheet2" location="&apos;Sheet2&apos;!A1"\/>/)
+  expect(s2).toMatch(/<hyperlink ref="A1" tooltip="Back to the test case" location="&apos;Sheet1&apos;!E\d+"\/>/)
+  const rels = await zip.file('xl/worksheets/_rels/sheet1.xml.rels')?.async('string') ?? ''
+  expect(rels).not.toContain('hyperlink') // sheet links stay inside the file, and no ticket link in the sheet
+  expect(String((ws.getCell(s1.match(/ref="(E\d+)"/)![1]!).value as { text?: string }).text ?? ws.getCell(s1.match(/ref="(E\d+)"/)![1]!).value)).toContain('Sheet2')
+})
+
+it('reads an exported sheet back: same steps, cases, results and screenshots', async () => {
+  const doc = sampleDoc()
+  const blob = await buildWorkbook(doc)
+  const back = await importQaWorkbook(await blob.arrayBuffer(), 'STCD_Calls_Report_19833_To_UltraTech_DataLake_File_Dev_10-12-2026.xlsx')
+  expect(back).toMatchObject({ ticketNo: '86326', client: 'UTCL_Ultra Tech', interfaceName: doc.interfaceName, flow: 'API to File' })
+  expect(back.steps.map((s) => s.presetId)).toEqual(doc.steps.filter((s) => s.cases.length).map((s) => s.presetId))
+  expect(back.steps.map((s) => s.title)).toEqual(doc.steps.filter((s) => s.cases.length).map((s) => s.title))
+  expect(back.steps.flatMap((s) => s.cases.map((c) => [c.tcId, c.input, c.expected, c.status, c.testType])))
+    .toEqual(doc.steps.flatMap((s) => s.cases.map((c) => [c.tcId, c.input, c.expected, c.status, c.testType])))
+  const file = back.steps.find((s) => s.presetId === 'file-write')!
+  expect(file.apiUsed).toContain('Username: sftp_bizom-datalake')
+  expect(file.apiUsed).not.toContain('Secret99')
+  // the "Sheet2" link turns back into the screenshot on that case
+  expect(file.cases[0]!.actual).toBe('')
+  expect(file.cases[0]!.evidence).toHaveLength(1)
+  expect(back.evidence).toHaveLength(1)
+  expect(back.evidence[0]).toMatchObject({ width: 1, height: 1 })
+  expect(back.warnings).toEqual([])
+})
+
+it('guesses steps and cleans sheet references from older sheets', () => {
+  expect(guessPreset('', [{ tcId: 'TC_API_003', input: 'Valid token is given to API', expected: '' }], 'https://reports.bizom.in/reports/emailReport/1')).toBe('bizom-report')
+  expect(guessPreset('', [{ tcId: 'TC_SFTP_001', input: 'Correct Host', expected: '' }], '', 'API to File')).toBe('file-write')
+  expect(guessPreset('File read', [], 'a|b|host|22|/p')).toBe('file-read')
+  expect(guessPreset('Client Token', [], 'https://x.in/oauth')).toBe('client-token')
+  expect(guessPreset('Get_API', [], 'https://api-ing.example.net/bizom/items')).toBe('client-get')
+  expect(guessPreset('GET_API', [], '<#setting x="y">https://api.bizom.in/users/get?x=1')).toBe('bizom-get')
+  expect(splitStepLabel('2\n\nFile read')).toBe('File read')
+  expect(splitStepLabel('1')).toBe('')
+  expect(stripSheetRefs('Sheet 3')).toBe('')
+  expect(stripSheetRefs('{"ok":true}\n\n(see Sheet4)')).toBe('{"ok":true}')
+  expect(stripSheetRefs('Only token step ran, refer Sheet 2')).toBe('Only token step ran,')
+  expect(toStatus('partially Passed')).toBe('Partially passed')
+})
+
+it('turns links to Google Sheet tabs (…/edit?gid=…) into the screenshots of that tab', async () => {
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('Sheet1')
+  ws.addRows([['Client', 'C'], ['Interface', 'X_File_To_Bizom_API_Dev'], ['Flow', 'File to API'], ['Ticket No', '1'],
+    ['STEP NO', 'TEST CASE ID', 'INPUT', 'EXPECTED OUTPUT', 'ACTUAL OUTPUT', 'STATUS', 'API USED', 'REMARKS', 'Test type']])
+  const url = (gid: number, doc = 'DOC1') => `https://docs.google.com/spreadsheets/d/${doc}/edit?gid=${gid}#gid=${gid}`
+  const rows: [string, ExcelJS.CellValue][] = [
+    ['TC_1', { text: 'Sheet 3', hyperlink: url(111) }], // text names the tab: gid 111 = Sheet3
+    ['TC_2', url(222)], // only the URL: guessed as the free tab (Sheet2)
+    ['TC_3', { text: 'see screenshot', hyperlink: url(111) }], // same tab as TC_1
+    ['TC_4', `Mapping sheet ${url(5, 'OTHER')}`], // another spreadsheet: kept as it is
+    ['TC_5', { text: 'proof', hyperlink: '#gid=222' }], // in-file link form
+  ]
+  rows.forEach(([id, actual], i) => { const r = ws.getRow(6 + i); r.values = ['1\n\nFile read', id, 'in', 'out', null, 'Passed', 'a|b|h|22|/p', '', 'Positive']; r.getCell(5).value = actual })
+  const png = wb.addImage({ base64: PNG, extension: 'png' })
+  for (const n of ['Sheet2', 'Sheet3']) wb.addWorksheet(n).addImage(png, { tl: { col: 0, row: 1 }, ext: { width: 1, height: 1 } })
+
+  const imp = await importQaWorkbook((await wb.xlsx.writeBuffer()) as ArrayBuffer)
+  const byGid = Object.fromEntries(imp.links.map((l) => [l.gid, l]))
+  expect(byGid['111']).toMatchObject({ sheet: 'sheet3', how: 'named', tcIds: ['TC_1', 'TC_3'] })
+  expect(byGid['222']).toMatchObject({ sheet: 'sheet2', how: 'guessed', tcIds: ['TC_2', 'TC_5'] })
+  expect(byGid['5']).toBeUndefined()
+  const cases = imp.steps[0]!.cases
+  const sheetOf = (i: number) => cases[i]!.evidence.map((id) => imp.allEvidence.find((e) => e.id === id)!.name)
+  expect(sheetOf(0)).toEqual(['Sheet3-1.png'])
+  expect(sheetOf(1)).toEqual(['Sheet2-1.png'])
+  expect(cases[1]!.actual).toBe('') // the bare URL is replaced by the screenshot link
+  expect(sheetOf(2)).toEqual(['Sheet3-1.png'])
+  expect(cases[2]!.actual).toBe('see screenshot')
+  expect(cases[3]!.actual).toContain('/d/OTHER/')
+  expect(sheetOf(4)).toEqual(['Sheet2-1.png'])
+  expect(imp.warnings).toEqual([])
+
+  // The user says gid 222 is not a screenshot: the URL stays and Sheet2 is reported as left over.
+  const redo = applyLinks(imp, { '111': 'sheet3', '222': '' })
+  expect(redo.steps[0]!.cases[1]!.actual).toContain('gid=222')
+  expect(redo.steps[0]!.cases[1]!.evidence).toEqual([])
+  expect(redo.warnings.join()).toContain('Sheet2 (1 screenshot) is not linked')
 })

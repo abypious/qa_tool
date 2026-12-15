@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
+import { OWNERS } from '../lib/types.ts'
 import { X } from 'lucide-react'
 import type { Status } from '../lib/types.ts'
 
@@ -45,14 +46,14 @@ export function StatusPill({ status }: { status: Status }) {
 }
 
 /** Textarea that grows with its content. */
-export function AutoText({ className, value, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement> & { value: string }) {
+export function AutoText({ className, value, maxHeight = 420, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement> & { value: string; maxHeight?: number }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight + 2, 420)}px`
-  }, [value])
+    el.style.height = `${Math.min(el.scrollHeight + 2, maxHeight)}px`
+  }, [value, maxHeight])
   return (
     <textarea
       ref={ref}
@@ -71,6 +72,17 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
       {children}
       {hint && <span className="mt-1 block text-xs text-faint">{hint}</span>}
     </label>
+  )
+}
+
+/** Owner picker: the team list, plus the current name if it is someone else. */
+export function OwnerSelect({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
+  const names: string[] = [...OWNERS]
+  if (value && !names.includes(value)) names.push(value)
+  return (
+    <select className={cx(inputCls, 'px-2', className)} value={value} onChange={(e) => onChange(e.target.value)}>
+      {names.map((n) => <option key={n}>{n}</option>)}
+    </select>
   )
 }
 

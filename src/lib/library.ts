@@ -1,4 +1,4 @@
-import { uid, type Step, type TestCase, type TestType } from './types.ts'
+import { uid, type Status, type Step, type TestCase, type TestType } from './types.ts'
 
 /**
  * The step library. Each preset is one block the user can drag into a QA sheet, with the test cases
@@ -13,7 +13,19 @@ export interface CaseTemplate {
   input: string
   expected: string
   testType: TestType
+  /** Filled in for you when the response is always the same (e.g. Bizom's invalid-login reply). */
+  actual?: string
+  /** Starting status, for checks that always pass (the Bizom token step). */
+  status?: Status
 }
+
+/** What Bizom's token API always returns for a wrong username or password. */
+export const BIZOM_INVALID_LOGIN = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Result>0</Result>
+    <Reason>Invalid username/ password</Reason>
+    <Token/>
+</Response>`
 
 export type PresetGroup = 'Authentication' | 'Source' | 'Destination' | 'Checks'
 
@@ -42,12 +54,15 @@ const BIZOM_TOKEN_CASES: CaseTemplate[] = [
     input: 'Correct credentials are given in token API and the interface is triggered',
     expected: 'Response body contains a token field\n\nToken field is not null or empty\n\nAPI responds with HTTP status 200',
     testType: 'Positive',
+    status: 'Passed',
   },
   {
     tcId: 'TC_API_002',
     input: 'Invalid credentials are given to token API and interface is triggered',
     expected: 'API responds with an error status code\n\nResponse body does not contain a token\n\nResponse body contains an error message',
     testType: 'Negative',
+    actual: BIZOM_INVALID_LOGIN,
+    status: 'Passed',
   },
 ]
 
@@ -102,7 +117,7 @@ export const PRESETS: Preset[] = [
     group: 'Source',
     description: 'emailReport call that queues a Bizom report',
     apiLabel: 'API URL',
-    apiDefault: "https://reports.bizom.in/reports/emailReport/<REPORT_ID>?isDownload=1&access_token=${configs['0'].values['1'][0]}",
+    apiDefault: 'https://reports.bizom.in/reports/emailReport/<REPORT_ID>',
     cases: [
       { tcId: 'TC_API_003', input: 'Valid token is given to API and the interface is triggered', expected: 'API is returning valid data', testType: 'Positive' },
       { tcId: 'TC_API_004', input: 'Invalid token is given and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
@@ -118,7 +133,7 @@ export const PRESETS: Preset[] = [
     group: 'Source',
     description: 'fetchs3URL call that returns the report file link',
     apiLabel: 'API URL',
-    apiDefault: "https://reports.bizom.in/reportdownloads/fetchs3URL/${configs['0'].values['1'][2]?c}/${configs['0'].values['1'][1]}?access_token=${configs['0'].values['1'][0]}",
+    apiDefault: 'https://reports.bizom.in/reportdownloads/fetchs3URL',
     cases: [
       { tcId: 'TC_API_012', input: 'Correct id, filehash and authentication are given to API and interface is triggered', expected: 'API responds with HTTP status 200\n\nAPI should return S3 URL', testType: 'Positive' },
       { tcId: 'TC_API_013', input: 'Incorrect filehash/id is given to the API and interface is triggered', expected: 'API responds with HTTP error status code\n\nAPI should throw some error message', testType: 'Negative' },
@@ -165,7 +180,7 @@ export const PRESETS: Preset[] = [
     group: 'Source',
     description: 'Pick up a file from an SFTP folder',
     apiLabel: 'SFTP connection',
-    apiDefault: 'user|*****|host|22|/path|New|Processed|InProcess',
+    apiDefault: '',
     cases: [
       { tcId: 'TC_SFTP_003', input: 'File is placed in path and interface is triggered', expected: 'File is getting read without any error', testType: 'Validation' },
       ...SFTP_CONNECT,
@@ -188,7 +203,7 @@ export const PRESETS: Preset[] = [
     group: 'Destination',
     description: 'Write the data as a file to an SFTP folder',
     apiLabel: 'SFTP connection',
-    apiDefault: 'user|*****|host|22|/path|New|Processed|InProcess',
+    apiDefault: '',
     cases: [
       ...SFTP_CONNECT,
       SFTP_PATH,
@@ -278,8 +293,8 @@ export const caseFrom = (t: CaseTemplate): TestCase => ({
   tcId: t.tcId,
   input: t.input,
   expected: t.expected,
-  actual: '',
-  status: '',
+  actual: t.actual ?? '',
+  status: t.status ?? '',
   remarks: '',
   testType: t.testType,
   evidence: [],

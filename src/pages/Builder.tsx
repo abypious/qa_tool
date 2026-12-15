@@ -3,15 +3,18 @@ import { AlertCircle, ArrowLeft, Check, ChevronDown, CloudUpload, Download, Exte
 import { go } from '../App.tsx'
 import { LibraryPanel, DND_PRESET, DND_STEP } from '../components/LibraryPanel.tsx'
 import { StepCard, type StepActions } from '../components/StepCard.tsx'
-import { AutoText, Button, cx, Dialog, Field, inputCls, Toast } from '../components/ui.tsx'
-import { PreviewDialog } from './PreviewDialog.tsx'
+import { AutoText, Button, cx, Dialog, Field, inputCls, Toast, OwnerSelect } from '../components/ui.tsx'
+import { SheetEditor } from './SheetEditor.tsx'
+import { takeNotice } from '../lib/notice.ts'
+import { copyCase, findCase, moveCase, removeCase, removeImage } from '../lib/docOps.ts'
+import { RedactDialog } from '../components/RedactDialog.tsx'
 import { reviewDoc, type Issue } from '../lib/checks.ts'
 import { FLOWS } from '../lib/detect.ts'
 import { driveConfigured, saveToDrive } from '../lib/drive.ts'
 import { readImage } from '../lib/images.ts'
 import { presetById, stepFromPreset } from '../lib/library.ts'
 import { backupSync, getDoc, saveDoc, saveExport } from '../lib/store.ts'
-import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step } from '../lib/types.ts'
+import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
 type SaveState = 'saved' | 'saving' | 'error'
 
@@ -23,13 +26,15 @@ export function Builder({ id }: { id: string }) {
   const [dragging, setDragging] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [viewing, setViewing] = useState<Evidence | null>(null)
-  const [dialog, setDialog] = useState<null | 'preview' | 'share'>(null)
+  const [dialog, setDialog] = useState<null | 'share'>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [copiedCase, setCopiedCase] = useState<TestCase | null>(null)
   const [showNotes, setShowNotes] = useState(false)
   const loaded = useRef(false)
 
   // Load
   useEffect(() => {
-    getDoc(id).then((d) => { setDoc(d ?? null); setShowNotes(!!d?.ticketNotes) }, (e: Error) => setError(e.message))
+    getDoc(id).then((d) => { setDoc(d ?? null); setShowNotes(!!d?.ticketNotes); const n = takeNotice(); if (n) setToast(n) }, (e: Error) => setError(e.message))
   }, [id])
 
   // Autosave (debounced), flushed right away when leaving the page or closing the tab.
@@ -88,22 +93,34 @@ export function Builder({ id }: { id: string }) {
     return { ...d, steps }
   }), [mutate])
 
+  // Every screenshot goes through the "hide secrets" editor before it is attached (or replaced).
+  const [redactQueue, setRedactQueue] = useState<{ stepId: string; caseId: string; image: Evidence; replaces?: string }[]>([])
   const addImages = useCallback(async (stepId: string, caseId: string, files: File[]) => {
     try {
       const imgs = await Promise.all(files.map((f, i) => readImage(f, f.name || `screenshot-${i + 1}`)))
-      if (!imgs.length) return
-      mutate((d) => ({
-        ...d,
-        evidence: [...d.evidence, ...imgs],
-        steps: d.steps.map((s) => (s.id !== stepId ? s : { ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, evidence: [...c.evidence, ...imgs.map((x) => x.id)] } : c)) })),
-      }))
-      setToast(`${imgs.length} screenshot${imgs.length > 1 ? 's' : ''} added`)
+      setRedactQueue((q) => [...q, ...imgs.map((image) => ({ stepId, caseId, image }))])
     } catch (e) {
       setToast((e as Error).message)
     }
+  }, [])
+  const attachMasked = useCallback((item: (typeof redactQueue)[number], masked: Evidence) => {
+    mutate((d) => ({
+      ...d,
+      evidence: [...d.evidence.filter((e) => e.id !== item.replaces), masked],
+      steps: d.steps.map((s) => (s.id !== item.stepId ? s : {
+        ...s,
+        cases: s.cases.map((c) => (c.id !== item.caseId ? c : {
+          ...c,
+          evidence: item.replaces ? c.evidence.map((x) => (x === item.replaces ? masked.id : x)) : [...c.evidence, masked.id],
+        })),
+      })),
+    }))
+    setRedactQueue((q) => q.slice(1))
+    setToast(item.replaces ? 'Screenshot updated' : 'Screenshot added')
   }, [mutate])
 
   const evidenceMap = useMemo(() => new Map((doc?.evidence ?? []).map((e) => [e.id, e])), [doc?.evidence])
+  const stepList = useMemo(() => (doc?.steps ?? []).map((s) => ({ id: s.id, title: s.title })), [doc?.steps])
   const allTcIds = useMemo(() => (doc?.steps ?? []).flatMap((s) => s.cases.map((c) => c.tcId)), [doc?.steps])
 
   if (doc === undefined) return <div className="grid h-full place-items-center text-muted"><Loader2 className="animate-spin" /></div>
@@ -121,18 +138,48 @@ export function Builder({ id }: { id: string }) {
   const stepActions = (step: Step, index: number): StepActions => ({
     rename: (title) => mapStep(step.id, (s) => ({ ...s, title })),
     setApi: (apiUsed) => mapStep(step.id, (s) => ({ ...s, apiUsed })),
-    addCase: (c) => { mapStep(step.id, (s) => ({ ...s, cases: [...s.cases, c] })); setExpanded((x) => new Set(x).add(c.id)) },
+    addCase: (c) => { mapStep(step.id, (s) => ({ ...s, cases: [...s.cases, c] })); setExpanded(new Set([c.id])) },
     updateCase: (caseId, patch) => mapStep(step.id, (s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, ...patch } : c)) })),
-    removeCase: (caseId) => mutate((d) => {
-      const gone = new Set(step.cases.find((c) => c.id === caseId)?.evidence)
-      return { ...d, evidence: d.evidence.filter((e) => !gone.has(e.id)), steps: d.steps.map((s) => (s.id === step.id ? { ...s, cases: s.cases.filter((c) => c.id !== caseId) } : s)) }
-    }),
+    removeCase: (caseId) => mutate((d) => removeCase(d, caseId)),
     addImages: (caseId, files) => addImages(step.id, caseId, files),
-    removeImage: (caseId, evId) => mutate((d) => ({
-      ...d,
-      evidence: d.evidence.filter((e) => e.id !== evId),
-      steps: d.steps.map((s) => (s.id !== step.id ? s : { ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, evidence: c.evidence.filter((x) => x !== evId) } : c)) })),
-    })),
+    maskImage: (caseId, image) => setRedactQueue((q) => [...q, { stepId: step.id, caseId, image, replaces: image.id }]),
+    removeImage: (caseId, evId) => mutate((d) => removeImage(d, evId, caseId)),
+    dropCase: (dragged, before, copy) => {
+      if (!dragged) return
+      mutate((d) => {
+        if (!copy) return moveCase(d, dragged, step.id, before)
+        const src = findCase(d, dragged)
+        return src ? copyCase(d, src.c, step.id, before).doc : d
+      })
+      setToast(copy ? `Copied into ${step.title}` : `Moved to ${step.title}`)
+    },
+    copyCase: (caseId) => {
+      const f = findCase(doc, caseId)
+      if (!f) return
+      setCopiedCase(structuredClone(f.c))
+      setToast(`Copied ${f.c.tcId || 'test case'} — use “Paste” on any step`)
+    },
+    pasteCase: () => {
+      if (!copiedCase) return
+      let id = ''
+      mutate((d) => { const r = copyCase(d, copiedCase, step.id, null); id = r.id; return r.doc })
+      setExpanded(new Set([id]))
+    },
+    duplicateCase: (caseId) => {
+      let id = ''
+      mutate((d) => {
+        const f = findCase(d, caseId)
+        if (!f) return d
+        const r = copyCase(d, f.c, f.step.id, f.step.cases[f.index + 1]?.id ?? null)
+        id = r.id
+        return r.doc
+      })
+      setExpanded(new Set([id]))
+    },
+    moveCaseTo: (caseId, stepId) => {
+      mutate((d) => moveCase(d, caseId, stepId, null))
+      setToast(`Moved to ${doc.steps.find((s) => s.id === stepId)?.title ?? 'step'}`)
+    },
     remove: () => mutate((d) => {
       const gone = new Set(step.cases.flatMap((c) => c.evidence))
       return { ...d, evidence: d.evidence.filter((e) => !gone.has(e.id)), steps: d.steps.filter((s) => s.id !== step.id) }
@@ -170,7 +217,7 @@ export function Builder({ id }: { id: string }) {
             {p.failed > 0 && <span className="text-fail">{p.failed} failed</span>}
             <span className="text-faint">{p.open} open</span>
           </div>
-          <Button variant="outline" icon={<Eye size={18} />} onClick={() => setDialog('preview')}>Preview</Button>
+          <Button variant="outline" icon={<Eye size={18} />} onClick={() => setSheetOpen(true)}>Preview</Button>
           <Button variant="primary" icon={<CloudUpload size={18} />} onClick={() => setDialog('share')}>Share</Button>
         </div>
       </header>
@@ -179,7 +226,7 @@ export function Builder({ id }: { id: string }) {
         <LibraryPanel onAdd={(pid) => insertPreset(pid)} onDragState={setDragging} />
 
         <main className="min-h-0 flex-1 overflow-auto">
-          <div className="mx-auto max-w-5xl space-y-3 px-6 py-5">
+          <div className="mx-auto max-w-7xl space-y-3 px-6 py-5">
             {error && <p className="flex items-center gap-2 rounded-lg bg-fail-soft p-3 text-sm text-fail"><AlertCircle size={16} /> {error}</p>}
 
             {/* Sheet header */}
@@ -188,15 +235,25 @@ export function Builder({ id }: { id: string }) {
                 <Field label="Client"><input className={inputCls} value={doc.client} onChange={(e) => mutate((d) => ({ ...d, client: e.target.value }))} /></Field>
                 <Field label="Interface"><input className={inputCls} value={doc.interfaceName} onChange={(e) => mutate((d) => ({ ...d, interfaceName: e.target.value }))} /></Field>
               </div>
-              <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <div className="mt-3 grid gap-3 md:grid-cols-4">
                 <Field label="Flow">
                   <select className={inputCls} value={doc.flow} onChange={(e) => mutate((d) => ({ ...d, flow: e.target.value }))}>
                     {!FLOWS.includes(doc.flow) && <option>{doc.flow}</option>}
                     {FLOWS.map((f) => <option key={f}>{f}</option>)}
                   </select>
                 </Field>
-                <Field label="Ticket No"><input className={inputCls} value={doc.ticketNo} onChange={(e) => mutate((d) => ({ ...d, ticketNo: e.target.value }))} /></Field>
+                <Field label="Ticket No">
+                  <div className="relative">
+                    <input className={cx(inputCls, 'pr-10')} value={doc.ticketNo} onChange={(e) => mutate((d) => ({ ...d, ticketNo: e.target.value }))} />
+                    {ticketUrl(doc.ticketNo) && (
+                      <a href={ticketUrl(doc.ticketNo)!} target="_blank" rel="noreferrer" title="Open the ticket in Redmine" aria-label="Open the ticket in Redmine" className="absolute top-1/2 right-2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full text-primary hover:bg-hover">
+                        <ExternalLink size={16} />
+                      </a>
+                    )}
+                  </div>
+                </Field>
                 <Field label="Date (in file name)"><input className={inputCls} value={doc.date} onChange={(e) => mutate((d) => ({ ...d, date: e.target.value }))} placeholder="dd-mm-yyyy" /></Field>
+                <Field label="Owner"><OwnerSelect value={ownerOf(doc)} onChange={(v) => mutate((d) => ({ ...d, owner: v }))} /></Field>
               </div>
               <button onClick={() => setShowNotes(!showNotes)} className="mt-3 flex items-center gap-1 text-xs font-medium text-primary">
                 <ChevronDown size={14} className={cx('transition-transform', !showNotes && '-rotate-90')} /> Ticket details {doc.ticketNotes ? '' : '(empty)'}
@@ -216,10 +273,17 @@ export function Builder({ id }: { id: string }) {
                   allTcIds={allTcIds}
                   evidence={evidenceMap}
                   expanded={expanded}
-                  onToggleCase={(cid) => setExpanded((x) => { const y = new Set(x); if (y.has(cid)) y.delete(cid); else y.add(cid); return y })}
+                  onToggleCase={(cid) => setExpanded((x) => {
+                    if (x.has(cid)) return new Set()
+                    // one case open at a time: keep the newly opened one in view after the previous one collapses
+                    requestAnimationFrame(() => document.getElementById(`case-${cid}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+                    return new Set([cid])
+                  })}
                   onViewImage={setViewing}
                   onDragState={setDragging}
                   actions={stepActions(s, i)}
+                  steps={stepList}
+                  copied={copiedCase ? copiedCase.tcId || 'test case' : null}
                 />
                 <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, i + 1) : t.step && moveStep(t.step, i + 1))} />
               </div>
@@ -229,21 +293,31 @@ export function Builder({ id }: { id: string }) {
         </main>
       </div>
 
+      {redactQueue[0] && (
+        <RedactDialog
+          key={redactQueue[0].image.id}
+          image={redactQueue[0].image}
+          note={redactQueue.length > 1 ? `Screenshot 1 of ${redactQueue.length}` : undefined}
+          onApply={(masked) => attachMasked(redactQueue[0]!, masked)}
+          onSkip={() => setRedactQueue((q) => q.slice(1))}
+        />
+      )}
       {viewing && (
         <Dialog title={viewing.name} onClose={() => setViewing(null)} wide>
           <img src={viewing.dataUrl} alt={viewing.name} className="mx-auto max-w-full" />
         </Dialog>
       )}
-      {dialog === 'preview' && (
-        <PreviewDialog doc={doc} onClose={() => setDialog(null)} footer={<Button variant="primary" icon={<CloudUpload size={18} />} onClick={() => setDialog('share')}>Share…</Button>} />
+      {sheetOpen && (
+        <SheetEditor doc={doc} mutate={mutate} onAddImages={addImages} onClose={() => setSheetOpen(false)} onShare={() => setDialog('share')} />
       )}
       {dialog === 'share' && (
         <ShareDialog
           doc={doc}
           onClose={() => setDialog(null)}
           onJump={(caseId) => {
+            setSheetOpen(false)
             setDialog(null)
-            setExpanded((x) => new Set(x).add(caseId))
+            setExpanded(new Set([caseId]))
             setTimeout(() => document.getElementById(`case-${caseId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
           }}
           onSaved={(drive) => {

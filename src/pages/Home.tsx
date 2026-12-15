@@ -1,21 +1,26 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, Building2, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2 } from 'lucide-react'
+import { BookOpen, Building2, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
+import { ImportDialog } from './ImportDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
 import { ClientsView } from './ClientsView.tsx'
-import { deleteDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
+import { deleteDoc, getDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
+import { duplicateGroups, identical, keeperOf } from '../lib/dupes.ts'
+import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { driveConfigured } from '../lib/drive.ts'
-import { progress, sheetFileName, uid, type QaDoc } from '../lib/types.ts'
+import { OWNERS, ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
 
 export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients'; initialClient?: string }) {
   const [docs, setDocs] = useState<QaDoc[] | null>(null)
   const [error, setError] = useState<string>()
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState<{ file?: File } | null>(null)
   const [q, setQ] = useState('')
   const [flow, setFlow] = useState('')
   const [client, setClient] = useState(initialClient ?? '')
+  const [owner, setOwner] = useState('')
   const [menu, setMenu] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<QaDoc | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -24,7 +29,36 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [localCount, setLocalCount] = useState(0)
   const [moving, setMoving] = useState(false)
 
-  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined) }, (e: Error) => { setDocs([]); setError(e.message) })
+  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); void scanDupes(d) }, (e: Error) => { setDocs([]); setError(e.message) })
+
+  // Same QA saved twice: identical copies are reduced to one; different ones wait for the user to resolve them.
+  const [dupes, setDupes] = useState<{ a: QaDoc; b: QaDoc }[]>([])
+  const [resolving, setResolving] = useState<{ a: QaDoc; b: QaDoc } | null>(null)
+  const [resolveBusy, setResolveBusy] = useState(false)
+  const DISMISSED = 'qa:duplicates-kept'
+  const pairKey = (x: QaDoc, y: QaDoc) => [x.id, y.id].sort().join('+')
+  const scanDupes = async (list: QaDoc[]) => {
+    const groups = duplicateGroups(list)
+    if (!groups.length) return setDupes([])
+    const kept = new Set<string>(JSON.parse(localStorage.getItem(DISMISSED) ?? '[]') as string[])
+    const pending: { a: QaDoc; b: QaDoc }[] = []
+    let removed = 0
+    for (const g of groups) {
+      const full = (await Promise.all(g.map((d) => getDoc(d.id).catch(() => undefined)))).filter((d): d is QaDoc => !!d)
+      if (full.length < 2) continue
+      const keep = keeperOf(full)
+      for (const d of full) {
+        if (d.id === keep.id) continue
+        if (identical(keep, d)) { await deleteDoc(d.id); removed++ }
+        else if (!kept.has(pairKey(keep, d))) pending.push({ a: keep, b: d })
+      }
+    }
+    setDupes(pending)
+    if (removed) {
+      setToast(`Found ${removed} identical duplicate${removed === 1 ? '' : 's'} — kept one copy of each.`)
+      setDocs(await listDocs())
+    }
+  }
   useEffect(() => {
     load()
     storageInfo().then((s) => setStorage(s.storage), () => setStorage(null))
@@ -52,8 +86,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
 
   const clients = useMemo(() => [...new Set((docs ?? []).map((d) => d.client).filter(Boolean))].sort(), [docs])
   const shown = (docs ?? []).filter((d) => {
-    const hay = `${sheetFileName(d)} ${d.client} ${d.ticketNo}`.toLowerCase()
-    return (!q || hay.includes(q.toLowerCase())) && (!flow || d.flow === flow) && (!client || d.client === client)
+    const hay = `${sheetFileName(d)} ${d.client} ${d.ticketNo} ${ownerOf(d)}`.toLowerCase()
+    return (!q || hay.includes(q.toLowerCase())) && (!flow || d.flow === flow) && (!client || d.client === client) && (!owner || ownerOf(d) === owner)
   })
 
   const duplicate = async (d: QaDoc) => {
@@ -74,6 +108,9 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
         </div>
         <button onClick={() => setCreating(true)} className="mb-4 ml-1 flex h-14 w-28 items-center gap-3 rounded-2xl bg-white px-5 text-sm font-medium shadow-[0_1px_3px_rgba(0,0,0,.3),0_4px_8px_3px_rgba(0,0,0,.15)] hover:bg-[#edf2fa]">
           <Plus size={24} /> New
+        </button>
+        <button onClick={() => setImporting({})} className="mb-4 ml-1 flex items-center gap-3 rounded-full px-5 py-2 text-sm text-ink hover:bg-hover" title="Upload an existing QA sheet (.xlsx) to reuse or edit it">
+          <Upload size={18} /> Upload sheet
         </button>
         <nav className="space-y-0.5">
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
@@ -106,11 +143,23 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
               <div className="mt-4 flex justify-center gap-2">
                 <FilterChip label="Flow" value={flow} options={['API to File', 'File to API', 'API to API', 'File to File']} onChange={setFlow} />
                 <FilterChip label="Client" value={client} options={clients} onChange={setClient} />
+                <FilterChip label="Owner" value={owner} options={[...new Set([...OWNERS, ...(docs ?? []).map(ownerOf)])]} onChange={setOwner} />
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-auto px-4 pt-4 pb-6">
+            <div
+              className="min-h-0 flex-1 overflow-auto px-4 pt-4 pb-6"
+              onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
+              onDrop={(e) => { const f = e.dataTransfer.files[0]; if (f && /\.xlsx$/i.test(f.name)) { e.preventDefault(); setImporting({ file: f }) } }}
+            >
               {error && <p className="m-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
+              {dupes.map(({ a, b }) => (
+                <div key={a.id + b.id} className="m-4 flex items-center gap-3 rounded-2xl bg-part-soft/70 p-4 text-sm">
+                  <Copy size={20} className="shrink-0 text-part" />
+                  <span className="flex-1"><b>{sheetFileName(a)}</b> is saved twice, and the two copies are different.</span>
+                  <Button variant="primary" onClick={() => setResolving({ a, b })}>Resolve</Button>
+                </div>
+              ))}
               {localCount > 0 && (
                 <div className="m-4 flex items-center gap-3 rounded-2xl bg-primary-soft/50 p-4 text-sm">
                   <CloudUpload size={20} className="shrink-0 text-primary" />
@@ -123,7 +172,10 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                   <FileSpreadsheet size={56} className="mx-auto text-primary" strokeWidth={1.2} />
                   <h2 className="mt-4 text-lg">No QA sheets yet</h2>
                   <p className="mt-1 text-muted">Start with the ticket number, client and interface name. The steps and standard test cases are filled in for you.</p>
-                  <Button variant="primary" className="mt-5" icon={<Plus size={18} />} onClick={() => setCreating(true)}>New QA sheet</Button>
+                  <div className="mt-5 flex justify-center gap-2">
+                    <Button variant="primary" icon={<Plus size={18} />} onClick={() => setCreating(true)}>New QA sheet</Button>
+                    <Button icon={<Upload size={18} />} onClick={() => setImporting({})}>Upload a sheet</Button>
+                  </div>
                 </div>
               ) : (
                 <table className="w-full table-fixed text-left">
@@ -132,6 +184,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                       <th className="w-[42%] px-4 py-3 font-medium">Name</th>
                       <th className="px-3 py-3 font-medium">Client</th>
                       <th className="w-24 px-3 py-3 font-medium">Ticket</th>
+                      <th className="w-36 px-3 py-3 font-medium">Owner</th>
                       <th className="w-28 px-3 py-3 font-medium">Flow</th>
                       <th className="w-44 px-3 py-3 font-medium">Progress</th>
                       <th className="w-44 px-3 py-3 font-medium">Modified</th>
@@ -150,7 +203,12 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                             </div>
                           </td>
                           <td className="truncate px-3 text-muted">{d.client || '—'}</td>
-                          <td className="px-3 text-muted">{d.ticketNo || '—'}</td>
+                          <td className="px-3 text-muted">
+                            {ticketUrl(d.ticketNo) ? (
+                              <a href={ticketUrl(d.ticketNo)!} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="text-primary hover:underline" title="Open the ticket in Redmine">#{d.ticketNo.trim().replace(/^#/, '')}</a>
+                            ) : d.ticketNo || '—'}
+                          </td>
+                          <td className="truncate px-3 text-muted">{ownerOf(d)}</td>
                           <td className="px-3 text-muted">{d.flow}</td>
                           <td className="px-3"><ProgressBar {...p} /></td>
                           <td className="px-3 whitespace-nowrap text-muted">{new Date(d.updatedAt).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
@@ -176,7 +234,42 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
         )}
       </main>
 
-      {creating && <NewQaDialog clients={clients} onClose={() => setCreating(false)} />}
+      {creating && <NewQaDialog clients={clients} existing={docs ?? []} onClose={() => setCreating(false)} />}
+      {importing && <ImportDialog initialFile={importing.file} onClose={() => setImporting(null)} />}
+      {resolving && (
+        <ConflictDialog
+          title="Two versions of the same QA sheet"
+          a={resolving.a}
+          b={resolving.b}
+          aLabel={resolving.a.createdAt <= resolving.b.createdAt ? 'First copy' : 'Kept copy'}
+          bLabel={resolving.a.createdAt <= resolving.b.createdAt ? 'Second copy' : 'Other copy'}
+          busy={resolveBusy}
+          onCancel={() => setResolving(null)}
+          onResolve={async (r) => {
+            const { a, b } = resolving
+            setResolveBusy(true)
+            try {
+              if (r.kind === 'merge') {
+                await saveDoc(r.doc)
+                await deleteDoc(b.id)
+                setToast(`Merged into one sheet: ${sheetFileName(r.doc)}`)
+              } else {
+                const kept = new Set<string>(JSON.parse(localStorage.getItem(DISMISSED) ?? '[]') as string[])
+                kept.add(pairKey(a, b))
+                localStorage.setItem(DISMISSED, JSON.stringify([...kept]))
+                setToast('Kept both sheets.')
+              }
+              setDupes((x) => x.filter((p) => p.b.id !== b.id))
+              setResolving(null)
+              setDocs(await listDocs())
+            } catch (e) {
+              setError((e as Error).message)
+            } finally {
+              setResolveBusy(false)
+            }
+          }}
+        />
+      )}
       {confirmDelete && (
         <Dialog
           title="Delete QA sheet?"

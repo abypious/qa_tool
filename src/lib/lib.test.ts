@@ -70,3 +70,90 @@ group('maskSecrets', () => {
     expect(maskSecrets('<Password>hunter2</Password>')).toBe('<Password>********</Password>')
   })
 })
+
+group('API USED cleaning', async () => {
+  const { cleanApiUrl, formatSftp, normalizeApiUsed } = await import('./clean.ts')
+
+  it('keeps only the base URL of an OIP API step', () => {
+    const pasted = '<#setting date_format="yyyy-MM-dd"><#setting time_format="HH:mm:ss">https://dev-m0jrsc3y.it-cpi021-rt.cfapps.in30.hana.ondemand.com/http/bizom/pricing_master?Page=${startSequence}&Calculatedfrom=${lastScheduledStartTime?date}&Calculatedto=${nextRunTime?date}&CalculatedAt=${lastScheduledStartTime?time}.000/${nextRunTime?time}.000&Pagesize=${endSequence}'
+    expect(cleanApiUrl(pasted)).toBe('https://dev-m0jrsc3y.it-cpi021-rt.cfapps.in30.hana.ondemand.com/http/bizom/pricing_master')
+  })
+
+  it('drops template-built path parts and access tokens', () => {
+    expect(cleanApiUrl("https://reports.bizom.in/reportdownloads/fetchs3URL/${configs['0'].values['1'][2]?c}/${configs['0'].values['1'][1]}?access_token=${configs['0'].values['1'][0]}"))
+      .toBe('https://reports.bizom.in/reportdownloads/fetchs3URL')
+    expect(cleanApiUrl("https://stagingapi.bizomstaging.in/outlets/addActivityFormData/json?access_token=${configs['0'].values['1']['Token']}"))
+      .toBe('https://stagingapi.bizomstaging.in/outlets/addActivityFormData/json')
+    expect(cleanApiUrl('https://stagingapi.bizomstaging.in/oauth/directLogin/xml')).toBe('https://stagingapi.bizomstaging.in/oauth/directLogin/xml')
+  })
+
+  it('formats an SFTP connection string, hiding the password', () => {
+    expect(formatSftp('bizom|Apar***#$|3.109.129.86|21|/files/Dev|DistributorOutstandingBalance|Processed')).toBe(
+      'Username: bizom\nPassword: ********\nHost: 3.109.129.86\nPort: 21\nPath: /files/Dev\nFolders: DistributorOutstandingBalance, Processed',
+    )
+    expect(formatSftp('not|a|connection')).toBeNull()
+    expect(normalizeApiUsed('Username: bizom\nPassword: ********', 'SFTP connection')).toBe('Username: bizom\nPassword: ********')
+  })
+})
+
+it('masks labelled password lines', () => {
+  expect(maskSecrets('Username: bizom\nPassword: Apar#$1\nHost: x')).toBe('Username: bizom\nPassword: ********\nHost: x')
+})
+
+it('prefills Bizom invalid-login response on the token step', async () => {
+  const { stepFromPreset, BIZOM_INVALID_LOGIN } = await import('./library.ts')
+  const s = stepFromPreset('bizom-token')
+  expect(s.cases[1]!.tcId).toBe('TC_API_002')
+  expect(s.cases[1]!.actual).toBe(BIZOM_INVALID_LOGIN)
+  expect(s.cases[0]!.actual).toBe('')
+  expect(s.cases.map((c) => c.status)).toEqual(['Passed', 'Passed'])
+  expect(stepFromPreset('client-token').cases.every((c) => c.status === '')).toBe(true)
+  expect(maskSecrets(BIZOM_INVALID_LOGIN)).toBe(BIZOM_INVALID_LOGIN)
+})
+
+group('screenshot secret detection', async () => {
+  const { findSecretBoxes, looksLikeSecret } = await import('./redact.ts')
+  // Lay words out left to right, 8 px per character, one line = 20 px.
+  const line = (y: number, ...texts: string[]) => {
+    let x = 10
+    return { words: texts.map((t) => { const w = { text: t, bbox: { x0: x, y0: y, x1: x + t.length * 8, y1: y + 16 } }; x += t.length * 8 + 8; return w }) }
+  }
+
+  it('hides the Authorization header value and the wrapped base64 line (the OIP step history screenshot)', () => {
+    const b64 = 'c2ltNWI2M2Y1YTAtOTE1ZS00OGQxLTk4NWQtNWVhM2VkODI1NGU2IWlyMTUyfGl0LXJ0LWRldi1tMGpyc2MzeSFi=="]}'
+    const boxes = findSecretBoxes([
+      line(0, 'Step', '29108'),
+      line(20, 'Header', '{"Content-Type":["application/json"],"Authorization":["Basic'),
+      line(40, b64),
+      line(60, 'Request', 'https://dev-m0jrsc3y.it-cpi021-rt.cfapps.in30.hana.ondemand.com/http/bizom/pricing_master?Page=351'),
+      line(80, 'Status', 'SUCCESS'),
+    ])
+    expect(boxes.some((b) => b.y <= 20 && b.y + b.h >= 36)).toBe(true) // header line
+    expect(boxes.some((b) => b.y <= 40 && b.y + b.h >= 56)).toBe(true) // base64 line
+    expect(boxes.some((b) => b.y >= 57 && b.y < 100)).toBe(false) // URL and status untouched
+    // The header box starts after "Authorization", not over "Header" / "Content-Type".
+    const header = boxes.find((b) => b.y <= 20 && b.y + b.h >= 36)!
+    expect(header.x).toBeGreaterThan(10 + 'Header '.length * 8 + '{"Content-Type":["application/json"],"'.length * 8)
+  })
+
+  it('hides JSON token / password values but not plain sentences', () => {
+    expect(findSecretBoxes([line(0, '{"Result":"true","Token":"abc123xyz","user_id":"1"}')])).toHaveLength(1)
+    expect(findSecretBoxes([line(0, 'password=hunter2')])).toHaveLength(1)
+    expect(findSecretBoxes([line(0, 'Response', 'body', 'contains', 'a', 'token', 'field')])).toHaveLength(0)
+    expect(findSecretBoxes([line(0, '"SoldToCustomer":"2100001743","Plant":"M100"')])).toHaveLength(0)
+  })
+
+  it('hides the password part of an SFTP string', () => {
+    const b = findSecretBoxes([line(0, 'bizom|Apar#$12|3.109.129.86|21|/files/Dev')], 0)
+    expect(b).toHaveLength(1)
+    expect(b[0]!.x).toBe(10 + 6 * 8)
+    expect(b[0]!.w).toBe('Apar#$12'.length * 8)
+  })
+
+  it('recognises credential-like words', () => {
+    expect(looksLikeSecret('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc')).toBe(true)
+    expect(looksLikeSecret('qu936iiq0260gbt4nsguq1536h9912ab')).toBe(true)
+    expect(looksLikeSecret('2026-11-26T00:00:00.000')).toBe(false)
+    expect(looksLikeSecret('DistributorOutstandingBalance')).toBe(false)
+  })
+})
