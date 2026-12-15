@@ -3,6 +3,7 @@ import { ConfigError, describeSftpConfig, loadSftpConfig } from './config.ts'
 import { StorageError } from './storage/connect.ts'
 import { SftpFs } from './storage/remoteFs.ts'
 import { EXPORT_NAME, ID, SheetStore, type Sheet } from './sheets.ts'
+import { ClientStore } from './clients.ts'
 
 /**
  * Small API between the web app and the SFTP folder. The browser never sees the SFTP credentials.
@@ -20,6 +21,7 @@ try {
 }
 const fs = new SftpFs(cfg)
 const store = new SheetStore(fs, cfg.basePath)
+const clients = new ClientStore(fs, cfg.basePath)
 const storageLabel = `${cfg.host}:${cfg.basePath}`
 
 const app = Fastify({ bodyLimit: 80 * 1024 * 1024, logger: { level: 'info' } })
@@ -61,6 +63,16 @@ app.delete<{ Params: { id: string } }>('/api/sheets/:id', async (req, reply) => 
 app.put<{ Params: { name: string }; Body: Buffer }>('/api/exports/:name', async (req, reply) => {
   if (!EXPORT_NAME.test(req.params.name) || !Buffer.isBuffer(req.body)) return reply.code(400).send({ message: 'Bad export file.' })
   try { return { path: await store.saveExport(req.params.name, req.body) } } catch (e) { return fail(reply, e) }
+})
+
+app.get('/api/clients', async (_req, reply) => {
+  try { return await clients.get() } catch (e) { return fail(reply, e) }
+})
+
+app.put<{ Body: { version: number; me: string; clients: unknown[] } }>('/api/clients', async (req, reply) => {
+  const b = req.body
+  if (!b || !Array.isArray(b.clients) || typeof b.version !== 'number') return reply.code(400).send({ message: 'The client list sent to the server is not valid.' })
+  try { return await clients.save(b, b.version) } catch (e) { return fail(reply, e) }
 })
 
 app.log.info(`Storage: ${describeSftpConfig(cfg)}`)

@@ -9,7 +9,8 @@
     "server": "tsx --env-file=.env server/main.ts",
     "build": "tsc -p . && tsc -p tsconfig.server.json && vite build",
     "test": "vitest run",
-    "sftp:check": "tsx --env-file=.env server/probe.ts"
+    "sftp:check": "tsx --env-file=.env server/probe.ts",
+    "clients:import": "tsx --env-file=.env server/import-clients.ts"
   },
   "dependencies": {
     "exceljs": "^4.4.0",

@@ -29,6 +29,13 @@ QA sheets are stored in the team SFTP folder set in `.env` (`SFTP_BASE_PATH`):
   sheets/<id>/sheet.json          one QA sheet (text; credentials already masked)
   sheets/<id>/images/<id>.png     its screenshots, one file each
   exports/STCD_<Interface>_<date>.xlsx   a copy of every workbook you download or save to Drive
+  clients.json                    the client list (Client list page)
+```
+
+The client list is company data, so it lives only in this folder and never in git. To load it the first time, use the OIP Work Tracker client master:
+
+```bash
+npm run clients:import -- "/path/to/Work Tracker/public/js/client-master.js"
 ```
 
 The browser never sees the SFTP credentials. It talks only to the small local API (`server/`), which talks to SFTP.

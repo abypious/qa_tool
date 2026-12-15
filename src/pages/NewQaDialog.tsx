@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight, Sparkles } from 'lucide-react'
 import { go } from '../App.tsx'
 import { Button, Dialog, Field, inputCls, AutoText } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
 import { presetById, stepFromPreset } from '../lib/library.ts'
+import { loadClients } from '../lib/clients.ts'
 import { saveDoc } from '../lib/store.ts'
 import { today, uid, type QaDoc } from '../lib/types.ts'
 
@@ -23,6 +24,10 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [known, setKnown] = useState<string[]>(clients)
+  useEffect(() => {
+    loadClients().then((l) => setKnown([...new Set([...l.clients.filter((c) => c.status !== 'Stopped').map((c) => c.name), ...clients])].sort((a, b) => a.localeCompare(b))), () => undefined)
+  }, [clients])
 
   const { name, date } = normalizeName(rawName)
   const det = useMemo(() => detectInterface(name), [name])
@@ -70,7 +75,7 @@ export function NewQaDialog({ clients, onClose }: { clients: string[]; onClose: 
           </Field>
           <Field label="Client">
             <input className={inputCls} value={client} onChange={(e) => setClient(e.target.value)} placeholder="UTCL_Ultra Tech" list="known-clients" />
-            <datalist id="known-clients">{clients.map((c) => <option key={c} value={c} />)}</datalist>
+            <datalist id="known-clients">{known.map((c) => <option key={c} value={c} />)}</datalist>
           </Field>
         </div>
         <Field label="Interface name" hint="You can paste the full file name too (STCD_…_Dev_11-12-2026.xlsx).">

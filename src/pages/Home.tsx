@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2 } from 'lucide-react'
+import { BookOpen, Building2, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2 } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
+import { ClientsView } from './ClientsView.tsx'
 import { deleteDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
 import { driveConfigured } from '../lib/drive.ts'
 import { progress, sheetFileName, uid, type QaDoc } from '../lib/types.ts'
 
-export function Home({ view }: { view: 'home' | 'library' }) {
+export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients'; initialClient?: string }) {
   const [docs, setDocs] = useState<QaDoc[] | null>(null)
   const [error, setError] = useState<string>()
   const [creating, setCreating] = useState(false)
   const [q, setQ] = useState('')
   const [flow, setFlow] = useState('')
-  const [client, setClient] = useState('')
+  const [client, setClient] = useState(initialClient ?? '')
   const [menu, setMenu] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<QaDoc | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -77,6 +78,7 @@ export function Home({ view }: { view: 'home' | 'library' }) {
         <nav className="space-y-0.5">
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
+          <NavItem active={view === 'clients'} icon={<Building2 size={18} />} onClick={() => go({ page: 'clients' })}>Client list</NavItem>
         </nav>
         <div className="mt-auto space-y-2 px-4 py-3 text-xs text-faint">
           <div className="flex items-start gap-1.5" title={storage ?? ''}>
@@ -91,6 +93,8 @@ export function Home({ view }: { view: 'home' | 'library' }) {
       <main className="my-3 mr-3 flex min-w-0 flex-1 flex-col rounded-3xl bg-surface">
         {view === 'library' ? (
           <LibraryView />
+        ) : view === 'clients' ? (
+          <ClientsView onOpenSheets={(c) => go({ page: 'home', client: c })} />
         ) : (
           <>
             <div className="px-6 pt-6 text-center">
