@@ -14,11 +14,26 @@ Screenshots go to their own sheets (`Sheet2`, `Sheet3`, …) and the Actual Outp
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
-npm test           # unit tests (flow detection, masking, export)
+cp .env.example .env   # fill in the SFTP details (ask the team), then:
+npm run sftp:check     # checks the connection and the folder
+npm run dev            # starts the API (port 8788) and the app: http://localhost:5173
+npm test               # unit tests (flow detection, masking, export)
 ```
 
-Your QA sheets are stored in this browser (IndexedDB). Clearing site data deletes them, but anything saved to Drive stays in Drive.
+## Where things are stored
+
+QA sheets are stored in the team SFTP folder set in `.env` (`SFTP_BASE_PATH`):
+
+```
+<SFTP_BASE_PATH>/
+  sheets/<id>/sheet.json          one QA sheet (text; credentials already masked)
+  sheets/<id>/images/<id>.png     its screenshots, one file each
+  exports/STCD_<Interface>_<date>.xlsx   a copy of every workbook you download or save to Drive
+```
+
+The browser never sees the SFTP credentials. It talks only to the small local API (`server/`), which talks to SFTP.
+The server's host key is pinned (`SFTP_HOST_FINGERPRINT`), so the app will not connect to a different machine.
+That server refuses folder renames, so nothing relies on renaming. Deleting a sheet removes its folder.
 
 ## Google Drive (sign in with Google)
 
@@ -45,13 +60,14 @@ All steps and test cases (IDs, wording, test type, optional cases) live in [src/
   - `sheetModel.ts` – the sheet rows, used by both Preview and export
   - `exportXlsx.ts` – writes the workbook (merges, dropdowns, colours, screenshot sheets)
   - `drive.ts` – Google sign-in and upload
-  - `store.ts` – local storage
+  - `store.ts` – talks to the API (and moves sheets from the first, browser-only version)
   - `checks.ts` – the "ready to share?" checklist
 - `src/pages/`, `src/components/` – the UI
+- `server/` – the API and SFTP storage (`storage/` is copied from OIP Mapping Studio)
 
 ## Next steps
 
 - **Mapping Check**: import the client mapping sheet using the OIP Mapping Studio importer (`~/Documents/Mapping/shared`), list every destination field in its own tab, compare it with the actual payload (`comparePayloads`), and turn filter, grouping and sum rules into TC_REQ cases.
 - **Redmine**: fetch the ticket subject, description and comments by ticket number through the Redmine REST API, using an API key.
 - **OIP**: once the dev team confirms an API, read step settings, job settings and run logs, so the token, SFTP and job checks can be filled in automatically.
-- **Shared storage / multi-user**: when other team members start using the tool.
+- **Multi-user**: storage is already shared. Still needed: a login, and protection against two people editing the same sheet at once (today the last save wins).

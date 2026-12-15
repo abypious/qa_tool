@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, ChevronDown, Copy, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2 } from 'lucide-react'
+import { BookOpen, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2 } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
-import { deleteDoc, listDocs, saveDoc } from '../lib/store.ts'
+import { deleteDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
 import { driveConfigured } from '../lib/drive.ts'
 import { progress, sheetFileName, uid, type QaDoc } from '../lib/types.ts'
 
@@ -19,8 +19,29 @@ export function Home({ view }: { view: 'home' | 'library' }) {
   const [confirmDelete, setConfirmDelete] = useState<QaDoc | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
-  const load = () => listDocs().then(setDocs, (e: Error) => setError(e.message))
-  useEffect(() => { load() }, [])
+  const [storage, setStorage] = useState<string | null>(null)
+  const [localCount, setLocalCount] = useState(0)
+  const [moving, setMoving] = useState(false)
+
+  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined) }, (e: Error) => { setDocs([]); setError(e.message) })
+  useEffect(() => {
+    load()
+    storageInfo().then((s) => setStorage(s.storage), () => setStorage(null))
+    listLocalDocs().then((d) => setLocalCount(d.length))
+  }, [])
+  const moveLocal = async () => {
+    setMoving(true)
+    try {
+      const n = await moveLocalDocsToServer()
+      setLocalCount(0)
+      setToast(`Moved ${n} QA sheet${n === 1 ? '' : 's'} to the server.`)
+      await load()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setMoving(false)
+    }
+  }
   useEffect(() => {
     if (!menu) return
     const close = () => setMenu(null)
@@ -57,7 +78,11 @@ export function Home({ view }: { view: 'home' | 'library' }) {
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
         </nav>
-        <div className="mt-auto px-4 py-3 text-xs text-faint">
+        <div className="mt-auto space-y-2 px-4 py-3 text-xs text-faint">
+          <div className="flex items-start gap-1.5" title={storage ?? ''}>
+            <HardDrive size={14} className="mt-px shrink-0" />
+            <span className="break-all">{storage ? `Stored on ${storage}` : 'Storage server not reachable'}</span>
+          </div>
           {driveConfigured() ? 'Google Drive: ready (sign in when you save)' : 'Google Drive: not set up — see README. Download .xlsx works.'}
         </div>
       </aside>
@@ -82,6 +107,13 @@ export function Home({ view }: { view: 'home' | 'library' }) {
 
             <div className="min-h-0 flex-1 overflow-auto px-4 pt-4 pb-6">
               {error && <p className="m-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
+              {localCount > 0 && (
+                <div className="m-4 flex items-center gap-3 rounded-2xl bg-primary-soft/50 p-4 text-sm">
+                  <CloudUpload size={20} className="shrink-0 text-primary" />
+                  <span className="flex-1">{localCount} QA sheet{localCount === 1 ? ' is' : 's are'} still saved only in this browser (from the first version).</span>
+                  <Button variant="primary" disabled={moving} onClick={moveLocal}>{moving ? 'Moving…' : 'Move to server'}</Button>
+                </div>
+              )}
               {docs && !docs.length ? (
                 <div className="mx-auto mt-16 max-w-md text-center">
                   <FileSpreadsheet size={56} className="mx-auto text-primary" strokeWidth={1.2} />
@@ -150,7 +182,7 @@ export function Home({ view }: { view: 'home' | 'library' }) {
             <Button variant="primary" onClick={async () => { await deleteDoc(confirmDelete.id); setConfirmDelete(null); await load() }}>Delete</Button>
           </>}
         >
-          <p className="text-muted"><b className="text-ink">{sheetFileName(confirmDelete)}</b> and its screenshots will be removed from this browser.{confirmDelete.drive && ' The copy in Google Drive is not touched.'}</p>
+          <p className="text-muted"><b className="text-ink">{sheetFileName(confirmDelete)}</b> and its screenshots will be deleted from the storage server.{confirmDelete.drive && ' The copy in Google Drive is not touched.'}</p>
         </Dialog>
       )}
       {toast && <Toast onClose={() => setToast(null)}>{toast}</Toast>}

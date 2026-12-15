@@ -10,7 +10,7 @@ import { FLOWS } from '../lib/detect.ts'
 import { driveConfigured, saveToDrive } from '../lib/drive.ts'
 import { readImage } from '../lib/images.ts'
 import { presetById, stepFromPreset } from '../lib/library.ts'
-import { backupSync, getDoc, saveDoc } from '../lib/store.ts'
+import { backupSync, getDoc, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step } from '../lib/types.ts'
 
 type SaveState = 'saved' | 'saving' | 'error'
@@ -38,8 +38,20 @@ export function Builder({ id }: { id: string }) {
     const d = pending.current
     if (!d) return
     pending.current = null
-    saveDoc(d).then(() => setSaveState((s) => (pending.current ? s : 'saved')), (e: Error) => { setSaveState('error'); setError(e.message) })
+    saveDoc(d).then(
+      () => { setSaveState((s) => (pending.current ? s : 'saved')); setError(undefined) },
+      (e: Error) => {
+        setSaveState('error')
+        setError(`Not saved: ${e.message} Retrying…`)
+        // Try again with the newest version unless the user has already changed something (that save retries anyway).
+        if (!pending.current) { pending.current = d; retry.current = setTimeout(() => flushRef.current(), 5000) }
+      },
+    )
   }, [])
+  const retry = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const flushRef = useRef(flush)
+  flushRef.current = flush
+  useEffect(() => () => clearTimeout(retry.current), [])
   useEffect(() => {
     if (!doc) return
     if (!loaded.current) { loaded.current = true; return }
@@ -147,7 +159,7 @@ export function Builder({ id }: { id: string }) {
         <div className="min-w-0">
           <div className="truncate text-[17px]">{sheetFileName(doc)}</div>
           <div className="flex items-center gap-1.5 text-xs text-faint">
-            {saveState === 'saving' ? <><Loader2 size={12} className="animate-spin" /> Saving…</> : saveState === 'error' ? <span className="text-fail">Not saved</span> : <><Check size={12} /> Saved in this browser</>}
+            {saveState === 'saving' ? <><Loader2 size={12} className="animate-spin" /> Saving…</> : saveState === 'error' ? <span className="text-fail">Not saved</span> : <><Check size={12} /> Saved to server</>}
             {doc.drive && <> · <a href={doc.drive.link} target="_blank" rel="noreferrer" className="text-primary hover:underline">Google Sheet</a></>}
           </div>
         </div>
@@ -239,7 +251,7 @@ export function Builder({ id }: { id: string }) {
             setDialog(null)
             setToast(<span>Saved to Google Drive. <a className="font-medium text-[#a8c7fa] underline" href={drive.link} target="_blank" rel="noreferrer">Open sheet</a></span>)
           }}
-          onDownloaded={() => { setDialog(null); setToast('Downloaded .xlsx') }}
+          onDownloaded={(where) => { setDialog(null); setToast(where ? `Downloaded .xlsx · copy saved to ${where}` : 'Downloaded .xlsx') }}
         />
       )}
       {toast && <Toast onClose={() => setToast(null)}>{toast}</Toast>}
@@ -271,7 +283,7 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
   onClose: () => void
   onJump: (caseId: string) => void
   onSaved: (d: NonNullable<QaDoc['drive']>) => void
-  onDownloaded: () => void
+  onDownloaded: (serverCopy: string | null) => void
 }) {
   const issues = useMemo(() => reviewDoc(doc), [doc])
   const [busy, setBusy] = useState<'' | 'drive' | 'xlsx'>('')
@@ -284,6 +296,7 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
     try {
       const { buildWorkbook } = await import('../lib/exportXlsx.ts')
       const blob = await buildWorkbook(doc)
+      await saveExport(`${sheetFileName(doc)}.xlsx`, blob).catch(() => undefined) // the Drive copy is what matters here
       const r = await saveToDrive(blob, sheetFileName(doc), doc.drive?.fileId)
       onSaved({ ...r, savedAt: new Date().toISOString() })
     } catch (e) {
@@ -295,9 +308,12 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
     setBusy('xlsx')
     setError(undefined)
     try {
-      const { downloadWorkbook } = await import('../lib/exportXlsx.ts')
-      await downloadWorkbook(doc)
-      onDownloaded()
+      const { buildWorkbook, downloadBlob } = await import('../lib/exportXlsx.ts')
+      const blob = await buildWorkbook(doc)
+      const name = `${sheetFileName(doc)}.xlsx`
+      downloadBlob(blob, name)
+      const where = await saveExport(name, blob).catch(() => null)
+      onDownloaded(where)
     } catch (e) {
       setError(`Could not build the workbook: ${(e as Error).message}`)
       setBusy('')

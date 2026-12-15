@@ -4,25 +4,32 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview",
-    "test": "vitest run"
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "server": "tsx --env-file=.env server/main.ts",
+    "build": "tsc -p . && tsc -p tsconfig.server.json && vite build",
+    "test": "vitest run",
+    "sftp:check": "tsx --env-file=.env server/probe.ts"
   },
   "dependencies": {
-    "exceljs": "^1.7.0",
+    "exceljs": "^4.4.0",
+    "fastify": "^5.12.9",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "ssh2-sftp-client": "^12.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^20.19.43",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/ssh2-sftp-client": "^9.0.6",
     "@vitejs/plugin-react": "^4.7.0",
     "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vite": "^6.4.6",
-    "vitest": "^4.1.12"
+    "vitest": "^3.2.7"
   }
 }

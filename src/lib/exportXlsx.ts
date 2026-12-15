@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs'
 import { buildSheet, COLUMNS, STATUS_COLORS } from './sheetModel.ts'
-import { STATUSES, TEST_TYPES, sheetFileName, type QaDoc } from './types.ts'
+import { STATUSES, TEST_TYPES, type QaDoc } from './types.ts'
 
 /** Writes the QA workbook in the team's current layout (Sheet1 = test cases, Sheet2.. = evidence). */
 
@@ -103,14 +103,13 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
   }
 
   const buf = await wb.xlsx.writeBuffer()
-  return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  return new Blob([buf as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
 
-export async function downloadWorkbook(doc: QaDoc) {
-  const blob = await buildWorkbook(doc)
+export function downloadBlob(blob: Blob, fileName: string) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = `${sheetFileName(doc)}.xlsx`
+  a.download = fileName
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 }
