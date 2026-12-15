@@ -41,6 +41,8 @@ export interface Evidence {
   dataUrl: string
   width: number
   height: number
+  /** File name on the server, once uploaded (e.g. "ev_x.png"). */
+  file?: string
 }
 
 export interface QaDoc {

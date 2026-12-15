@@ -78,3 +78,16 @@ All steps and test cases (IDs, wording, test type, optional cases) live in [src/
 - **Redmine**: fetch the ticket subject, description and comments by ticket number through the Redmine REST API, using an API key.
 - **OIP**: once the dev team confirms an API, read step settings, job settings and run logs, so the token, SFTP and job checks can be filled in automatically.
 - **Multi-user**: storage is already shared. Still needed: a login, and protection against two people editing the same sheet at once (today the last save wins).
+
+## Deploying on Vercel
+
+The repo builds for Vercel as-is (Build Output API, set up by `vercel.json`):
+
+1. Import the GitHub repo in Vercel. `vercel.json` sets the build (`npm run vercel-build`); leave Build Command and Output Directory empty in the project settings.
+2. Settings → Environment Variables: add `SFTP_HOST`, `SFTP_PORT`, `SFTP_USERNAME`, `SFTP_PASSWORD`, `SFTP_BASE_PATH`, `SFTP_HOST_FINGERPRINT` (same values as your local `.env`).
+3. Deploy. `/api/health` should answer `"healthy": true`.
+
+Notes:
+- Vercel accepts at most 4.5 MB per request, so screenshots are uploaded and loaded one file at a time and exports are sent in 3.5 MB parts.
+- The SFTP server must accept connections from Vercel. If it only allows listed IP addresses, Vercel's outgoing IPs change (a fixed IP needs Vercel's Secure Compute/Static IPs add-on).
+- The deployment URL is public by default: turn on Vercel Deployment Protection (Vercel Authentication) so only your team can open it, because the app reads and writes the shared QA folder.

@@ -8,3 +8,4 @@ QA Documents/
 *.xlsx
 public/ocr/
 *.traineddata
+.vercel

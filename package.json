@@ -12,7 +12,8 @@
     "sftp:check": "tsx --env-file=.env server/probe.ts",
     "clients:import": "tsx --env-file=.env server/import-clients.ts",
     "postinstall": "node scripts/copy-ocr.mjs",
-    "predev": "node scripts/copy-ocr.mjs"
+    "predev": "node scripts/copy-ocr.mjs",
+    "vercel-build": "npm run build && node scripts/vercel-output.mjs"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
