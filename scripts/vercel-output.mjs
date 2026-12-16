@@ -24,7 +24,7 @@ await build({
   logLevel: 'warning',
 })
 writeFileSync(`${fn}/package.json`, JSON.stringify({ type: 'commonjs' }))
-writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({ runtime: `nodejs${node}.x`, handler: 'index.js', launcherType: 'Nodejs', maxDuration: 60 }, null, 2))
+writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({ runtime: `nodejs${node}.x`, handler: 'index.js', launcherType: 'Nodejs', maxDuration: 60, regions: ['bom1'] } /* run next to the SFTP server (AWS Mumbai); the default, Washington, adds ~200 ms to every SFTP step */, null, 2))
 
 writeFileSync(`${out}/config.json`, JSON.stringify({
   version: 3,

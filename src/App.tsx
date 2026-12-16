@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Home } from './pages/Home.tsx'
-import { Builder } from './pages/Builder.tsx'
 import { Login } from './pages/Login.tsx'
 import { loadMe, useMe } from './lib/auth.ts'
+
+// The sheet editor is loaded when a sheet is opened, so the first screen comes up sooner.
+const Builder = lazy(() => import('./pages/Builder.tsx').then((m) => ({ default: m.Builder })))
 
 export type Route = { page: 'home'; client?: string } | { page: 'library' } | { page: 'clients' } | { page: 'users' } | { page: 'qa'; id: string }
 
@@ -39,6 +41,6 @@ export function App() {
     return <div className="grid h-full place-items-center text-sm text-muted">{startError || 'Loading…'}</div>
   }
   if (me === null) return <Login />
-  if (route.page === 'qa') return <Builder key={route.id} id={route.id} />
+  if (route.page === 'qa') return <Suspense fallback={<div className="grid min-h-screen place-items-center text-sm text-slate-500">Loading…</div>}><Builder key={route.id} id={route.id} /></Suspense>
   return <Home key={route.page === 'home' ? `home:${route.client ?? ''}` : route.page} view={route.page as 'home' | 'library' | 'clients' | 'users'} initialClient={route.page === 'home' ? route.client : undefined} />
 }

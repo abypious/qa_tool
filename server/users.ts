@@ -113,10 +113,15 @@ export interface Activity {
 const KEEP = 3000
 const MERGE_MS = 30 * 60 * 1000
 
+const EDIT_EVERY_MS = 2 * 60 * 1000
+
 export class ActivityLog {
   readonly #fs: RemoteFs
   readonly #root: string
   #locks = new Map<string, Promise<unknown>>()
+  /** Folders known to exist, and when this copy last wrote an edit of each sheet (to skip rewriting the log on every autosave). */
+  #dirs = new Set<string>()
+  #lastEdit = new Map<string, number>()
 
   constructor(fs: RemoteFs, basePath: string) {
     this.#fs = fs
@@ -127,12 +132,19 @@ export class ActivityLog {
   #file = (email: string, d: Date) => `${this.#dir(email)}/${d.toISOString().slice(0, 7)}.json`
 
   async #read(path: string): Promise<Activity[]> {
-    if (!(await this.#fs.exists(path))) return []
+    // One read instead of exists + read; a missing file is simply an empty log.
     try { return JSON.parse((await this.#fs.read(path)).toString('utf8')) as Activity[] } catch { return [] }
   }
 
   add(email: string, a: Omit<Activity, 'at'>, now = new Date()): Promise<void> {
     const key = normEmail(email)
+    // Autosave sends an edit every few seconds; the log needs it at most once every 2 minutes per sheet.
+    if (a.action === 'edited sheet' && a.sheetId) {
+      const k = `${key} ${a.sheetId}`
+      const t = this.#lastEdit.get(k)
+      if (t !== undefined && now.getTime() - t >= 0 && now.getTime() - t < EDIT_EVERY_MS) return Promise.resolve()
+      this.#lastEdit.set(k, now.getTime())
+    }
     const run = async () => {
       const path = this.#file(key, now)
       const list = await this.#read(path)
@@ -144,7 +156,11 @@ export class ActivityLog {
       } else {
         list.push({ at: now.toISOString(), ...a })
       }
-      if (!(await this.#fs.exists(this.#dir(key)))) await this.#fs.mkdirp(this.#dir(key))
+      const dir = this.#dir(key)
+      if (!this.#dirs.has(dir)) {
+        if (!(await this.#fs.exists(dir))) await this.#fs.mkdirp(dir)
+        this.#dirs.add(dir)
+      }
       await this.#fs.writeReplace(path, JSON.stringify(list.slice(-KEEP)))
     }
     const p = (this.#locks.get(key) ?? Promise.resolve()).catch(() => undefined).then(run)

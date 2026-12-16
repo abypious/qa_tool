@@ -29,7 +29,8 @@ async function loadPeople() {
 
 export async function loadMe(): Promise<void> {
   try {
-    const me = await api<Me>('/auth/me')
+    const me = await api<Me | { signedIn: false }>('/auth/me')
+    if (!('email' in me)) { set({ me: null }); return }
     set({ me })
     void loadPeople()
   } catch (e) {

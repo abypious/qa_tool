@@ -98,6 +98,7 @@ describe('activity', () => {
     await log.add('a@x.com', { action: 'signed in' }, t(0))
     await log.add('a@x.com', { action: 'edited sheet', target: 'S1', sheetId: 's1' }, t(1))
     await log.add('a@x.com', { action: 'edited sheet', target: 'S1', sheetId: 's1' }, t(5))
+    await log.add('a@x.com', { action: 'edited sheet', target: 'S1', sheetId: 's1' }, t(6)) // autosave a minute later: not written again
     await log.add('a@x.com', { action: 'edited sheet', target: 'S1', sheetId: 's1' }, t(60))
     const r = await log.recent('a@x.com', t(61))
     expect(r.map((a) => [a.action, a.count ?? 1])).toEqual([['edited sheet', 1], ['edited sheet', 2], ['signed in', 1]])

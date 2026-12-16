@@ -155,7 +155,7 @@ function ActivityList({ email }: { email: string }) {
                 {a.target && (link
                   ? <button className="ml-1 break-all text-left text-primary hover:underline" onClick={() => go({ page: 'qa', id: a.sheetId! })}>{a.target}</button>
                   : <span className="ml-1 break-all text-muted">{a.target}</span>)}
-                {a.count && a.count > 1 && <span className="ml-1 text-xs text-faint">({a.count} saves)</span>}
+                {a.count && a.count > 1 && <span className="ml-1 text-xs text-faint">(edited {a.count}×)</span>}
               </div>
               <time className="shrink-0 text-xs text-faint" dateTime={a.at} title={new Date(a.at).toLocaleString()}>{new Date(a.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</time>
             </div>

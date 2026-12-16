@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BookOpen, Building2, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
-import { ImportDialog } from './ImportDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
 import { ClientsView } from './ClientsView.tsx'
 import { UsersView } from './UsersView.tsx'
@@ -12,6 +11,8 @@ import { deleteDoc, getDoc, listDocs, listLocalDocs, moveLocalDocsToServer, save
 import { duplicateGroups, identical, keeperOf } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { driveConfigured } from '../lib/drive.ts'
+// Loaded when used: it brings the Excel reader (ExcelJS), which the list does not need.
+const ImportDialog = lazy(() => import('./ImportDialog.tsx').then((m) => ({ default: m.ImportDialog })))
 import { ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
 
 export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users'; initialClient?: string }) {
@@ -250,7 +251,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
       </main>
 
       {creating && <NewQaDialog clients={clients} existing={docs ?? []} onClose={() => setCreating(false)} />}
-      {importing && <ImportDialog initialFile={importing.file} onClose={() => setImporting(null)} />}
+      {importing && <Suspense fallback={null}><ImportDialog initialFile={importing.file} onClose={() => setImporting(null)} /></Suspense>}
       {resolving && (
         <ConflictDialog
           title="Two versions of the same QA sheet"

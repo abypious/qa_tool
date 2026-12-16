@@ -181,7 +181,8 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
     const email = readSession(cookieOf(req.headers.cookie, SESSION_COOKIE), key!)
     try {
       const user = email ? await users!.find(email) : undefined
-      return user ? pub(user) : reply.code(401).send({ message: 'Please sign in.', signIn: true })
+      // Not signed in is a normal answer here (200), so the browser does not log it as a failed request.
+      return user ? pub(user) : { signedIn: false }
     } catch (e) { return fail(reply, e) }
   })
 
