@@ -4,6 +4,9 @@ import { build } from 'esbuild'
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 
 const out = '.vercel/output'
+// The function runs on the same Node major version Vercel builds with (Project Settings → Node.js Version),
+// so it never names a runtime Vercel has retired.
+const node = process.versions.node.split('.')[0]
 rmSync(out, { recursive: true, force: true })
 cpSync('dist', `${out}/static`, { recursive: true })
 
@@ -14,14 +17,14 @@ await build({
   outfile: `${fn}/index.js`,
   bundle: true,
   platform: 'node',
-  target: 'node20',
+  target: `node${node}`,
   format: 'cjs',
   // Optional native speed-ups of ssh2; it falls back to plain JavaScript without them.
   external: ['cpu-features', '*.node'],
   logLevel: 'warning',
 })
 writeFileSync(`${fn}/package.json`, JSON.stringify({ type: 'commonjs' }))
-writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({ runtime: 'nodejs20.x', handler: 'index.js', launcherType: 'Nodejs', maxDuration: 60 }, null, 2))
+writeFileSync(`${fn}/.vc-config.json`, JSON.stringify({ runtime: `nodejs${node}.x`, handler: 'index.js', launcherType: 'Nodejs', maxDuration: 60 }, null, 2))
 
 writeFileSync(`${out}/config.json`, JSON.stringify({
   version: 3,
