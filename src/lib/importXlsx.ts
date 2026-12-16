@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { PRESETS, presetById } from './library.ts'
+import { allPresets, available, presetById } from './library.ts'
 import { detectInterface, FLOWS } from './detect.ts'
 import { normalizeApiUsed } from './clean.ts'
 import { STATUSES, TEST_TYPES, uid, type Evidence, type Status, type Step, type TestCase, type TestType } from './types.ts'
@@ -98,13 +98,19 @@ export function guessPreset(title: string, cases: Pick<Row, 'tcId' | 'input' | '
   const api = (apiUsed.includes('|') ? apiUsed : normalizeApiUsed(apiUsed, 'API URL')).toLowerCase()
   const bizomApi = /^https?:\/\/[^/?#]*bizom/.test(api)
   const sftp = api.includes('|') || /username:|host:/.test(api) || /tc_sftp|sftp/.test(text)
-  const exact = PRESETS.find((p) => p.title.toLowerCase() === label)
+  const exact = allPresets().find((p) => p.title.toLowerCase() === label)
 
+  if (/sub\s*-?loop/.test(label)) return 'subloop'
   if (/mapping/.test(label)) return 'mapping'
   if (/requirement|business rule/.test(label)) return 'requirement'
   if (/\bjob\b|schedul/.test(label)) return 'job'
   if (/s3/.test(label) || /fetchs3url/.test(api)) return 'bizom-report-s3'
   if (/report/.test(label) || /reports\.bizom|emailreport/.test(api)) return 'bizom-report'
+  if (/\bdb\b|db_|database|\bsql\b|jdbc|table/.test(label) || /tc_db_/.test(text)) {
+    if (/write|insert|upsert|target|dest/.test(label) || /to db/i.test(flow)) return 'dest-db'
+    if (/read|source|fetch|get/.test(label) || /db to/i.test(flow)) return 'source-db'
+    return /insert|inserted|updated in/.test(text) ? 'dest-db' : 'source-db'
+  }
   if (/token/.test(label) || (!label && /oauth|login|token/.test(api))) {
     return /client/.test(label) || (/tc_cl_/.test(text) && !bizomApi) ? 'client-token' : 'bizom-token'
   }
@@ -290,7 +296,7 @@ export async function importQaWorkbook(data: ArrayBuffer, fileName = ''): Promis
 
   const baseSteps: Step[] = groups.map((g) => {
     const title = splitStepLabel(g.label)
-    const presetId = guessPreset(title, g.rows, g.apiUsed, flow)
+    const presetId = available(guessPreset(title, g.rows, g.apiUsed, flow))
     const apiLabel = presetById(presetId)?.apiLabel ?? ''
     const cases: TestCase[] = g.rows.map((row) => {
       const ev: string[] = []

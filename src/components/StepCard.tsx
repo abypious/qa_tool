@@ -67,7 +67,7 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
 
   const done = step.cases.filter((c) => c.status).length
   const extras = (preset?.extras ?? []).filter((x) => !step.cases.some((c) => c.tcId === x.tcId))
-  const familyPrefix = step.presetId === 'requirement' ? 'TC_REQ_' : step.presetId === 'mapping' ? 'TC_MAP_' : step.presetId === 'job' ? 'TC_JOB_' : ''
+  const familyPrefix = step.presetId === 'requirement' ? 'TC_REQ_' : step.presetId === 'mapping' ? 'TC_MAP_' : step.presetId === 'job' ? 'TC_JOB_' : step.presetId === 'subloop' ? 'TC_SUB_' : ''
 
   return (
     <section
@@ -130,7 +130,7 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
                 const clean = normalizeApiUsed(step.apiUsed, preset?.apiLabel ?? '')
                 if (clean !== step.apiUsed) actions.setApi(clean)
               }}
-              placeholder={preset?.apiLabel === 'SFTP connection' ? 'Paste user|password|host|port|/path|folders… from OIP' : 'Paste the URL from OIP; settings and parameters are removed'}
+              placeholder={preset?.apiLabel === 'SFTP connection' ? 'Paste user|password|host|port|/path|folders… from OIP' : preset?.apiLabel === 'DB connection' ? 'Database type, host, port, database / schema (passwords are masked in the sheet)' : 'Paste the URL from OIP; settings and parameters are removed'}
               className="py-1.5 font-mono text-xs"
             />
           </div>

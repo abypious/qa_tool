@@ -6,7 +6,7 @@ Builds the OIP interface QA sheet (the `STCD_<Interface>_<dd-mm-yyyy>` Google Sh
 2. **Builder** → the standard test cases for each step are already in place. Drag more steps from the **Step library** panel, reorder them, and add optional or business-rule cases.
 3. For each test case: paste the actual output (tokens and passwords are masked automatically), paste screenshots with **Ctrl+V**, and set Pass / Partial / Fail.
 4. **Preview** → see the sheet exactly as it will be exported.
-5. **Share** → a checklist of what's missing, then **Save to Google Drive** (it becomes a Google Sheet; saving again keeps the same link) or **Download .xlsx**.
+5. **Share** → a checklist of what's missing, then **Open in Google Sheets** (one click: it is put in your Google Drive and opens in a new tab; the link stays the same, and an unchanged sheet just opens) or **Download .xlsx**.
 
 Screenshots go to their own sheets (`Sheet2`, `Sheet3`, …) and the Actual Output cell points to them, as in the existing QA sheets.
 
@@ -42,21 +42,33 @@ The browser never sees the SFTP credentials. It talks only to the small local AP
 The server's host key is pinned (`SFTP_HOST_FINGERPRINT`), so the app will not connect to a different machine.
 That server refuses folder renames, so nothing relies on renaming. Deleting a sheet removes its folder.
 
+## Sign-in and users
+
+Everyone signs in with Google, and only the emails on the **Users** page (under Client list) can get in. The server checks every API call, so the data is protected even if someone calls the API directly.
+
+- **Admins** add or remove people, set their name (it becomes their owner name on sheets and library steps) and see each person's activity: sign-ins, sheets created / edited / deleted / exported, client list and library changes, and user changes. **Members** see their own activity.
+- The list is `users.json` in the SFTP folder; activity is under `activity/<person>/<yyyy-mm>.json`.
+- Sessions last 7 days. Removing a person signs them out at once.
+- **One sign-in, no popups**: with `GOOGLE_CLIENT_SECRET` set (server only), sign-in goes to Google's page and back; the first time Google also asks for Drive access (only files this app creates). The server keeps that permission encrypted (`tokens/` in the SFTP folder), so **Open in Google Sheets** never shows a Google window. Without the secret, sign-in and Drive use Google's popups.
+  - Google Cloud → Clients → the web client → **Authorized redirect URIs**: `https://qatool-nine.vercel.app/api/auth/callback` and `http://localhost:5173/api/auth/callback`.
+  - Another address for the app: add it there and to `APP_ORIGINS` (comma-separated).
+- Optional settings (`.env` / Vercel):
+  - `ADMIN_EMAILS`: comma-separated emails that are always admins, so nobody can be locked out.
+  - `SESSION_SECRET`: the key that signs the sign-in cookie. Without it the key is derived from `SFTP_PASSWORD` (changing that password signs everyone out).
+
 ## Google Drive (sign in with Google)
 
-This is a one-time setup. It needs an OAuth Client ID, which any Google account can create for free:
+Already set up: the app uses the team's OAuth client (Google Cloud project **qa_doc**; the Client ID is in `src/lib/drive.ts`). Authorized JavaScript origins: `https://qatool-nine.vercel.app` and `http://localhost:5173` — add any new address there. To use a different client, set `VITE_GOOGLE_CLIENT_ID` in `.env` / Vercel.
 
-1. Go to <https://console.cloud.google.com/> and create a project (e.g. "QA Tool").
-2. Under **APIs & Services → Library**, enable the **Google Drive API**.
-3. Under **APIs & Services → OAuth consent screen**: choose *Internal* (Workspace) or *External*, give it an app name, and add yourself as a test user if you chose External.
-4. Under **APIs & Services → Credentials → Create credentials → OAuth client ID**: choose type **Web application** and add the authorised JavaScript origin `http://localhost:5173`.
-5. Copy `.env.example` to `.env`, put the Client ID in `VITE_GOOGLE_CLIENT_ID=`, then restart `npm run dev`.
-
-The app asks only for the `drive.file` scope, which lets it see the files it created and nothing else in your Drive.
+- While the consent screen is in **Testing**, only the **test users** listed there can sign in: add each team member's Google address (or publish the app).
+- The app asks only for the `drive.file` scope: it sees the files it created and nothing else in your Drive.
+- Links between tabs are set with the **Google Sheets API**: enable it in the project (APIs & Services → Library).
+- The client **secret** goes only in `GOOGLE_CLIENT_SECRET` (`.env` and Vercel), never in git or the browser.
 
 ## Changing the standard test cases
 
-All steps and test cases (IDs, wording, test type, optional cases) live in [src/lib/library.ts](src/lib/library.ts). Edit them there to match the team's test-case ID standard. The **Step library** page in the app shows the current set.
+- **Team steps**: add, edit or remove them on the **Step library** page (name, step label, group, owner, test cases). They are shared through `library.json` in the SFTP folder.
+- **Standard steps** (Bizom / Client Token; Source: Get API, File Read, DB Read, Bizom Report; Destination: Post API, File Write, DB Write; Checks: Mapping, Business Rule, Job Settings, Subloop) are fixed for everyone and can only be changed in [src/lib/library.ts](src/lib/library.ts).
 
 ## Layout
 

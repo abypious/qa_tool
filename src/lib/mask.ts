@@ -38,6 +38,18 @@ export function maskSecrets(text: string): string {
     return `${lead}${u}|${p}|${host}|${port}|`
   })
 
+  // DB connections used in the sheets: driver|jdbc:url|user|password|…
+  out = out.replace(/(^|\s)([^|\s]*)\|(jdbc:[^|\s]+)\|([^|\s]*)\|([^|\s]+)/gm, (_m, lead: string, driver: string, url: string, user: string, pass: string) => {
+    const u = !user || user.includes('*') ? user : user.length > 4 ? `${user.slice(0, Math.min(7, user.length - 3))}***` : '***'
+    const p = /^\*+$/.test(pass) || /^\d{1,6}$/.test(pass) ? pass : '*****' // a lone number there is the batch size, not a password
+    return `${lead}${driver}|${url}|${u}|${p}`
+  })
+
+  // Passwords inside connection strings / JDBC URLs: ;password=abc;  ?user=x&password=abc  Password=abc;
+  out = out.replace(/((?:^|[;?&\s])(?:password|passwd|pwd|user password)\s*=\s*)([^;&\s|"'<]+)/gi, (m, pre: string, v: string) =>
+    isTemplate(v) || /^\*+$/.test(v) ? m : `${pre}${STARS}`,
+  )
+
   return out
 }
 

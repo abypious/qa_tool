@@ -1,11 +1,16 @@
-import { uid, type Status, type Step, type TestCase, type TestType } from './types.ts'
+import { useEffect, useSyncExternalStore } from 'react'
+import { DEFAULT_OWNER, uid, type Status, type Step, type TestCase, type TestType } from './types.ts'
+import { api } from './store.ts'
 
 /**
  * The step library. Each preset is one block the user can drag into a QA sheet, with the test cases
  * we normally write for it (taken from the existing STCD_* sheets).
  *
- * Test case IDs follow what the current sheets use most often. Replace them here with the team's
- * official standard; nothing else in the app hard-codes an ID.
+ * Two kinds of entries:
+ *  - Standard steps (PRESETS): fixed in the app, the same for everyone, never edited.
+ *  - Team entries: added and edited by the team on the Library page, each with an owner. They are
+ *    stored on the server (library.json). Until the team first saves the library, the team entries
+ *    are TEAM_START (the report S3 link, Bizom / client API steps the tool has always offered).
  */
 
 export interface CaseTemplate {
@@ -28,6 +33,13 @@ export const BIZOM_INVALID_LOGIN = `<?xml version="1.0" encoding="UTF-8"?>
 </Response>`
 
 export type PresetGroup = 'Authentication' | 'Source' | 'Destination' | 'Checks'
+export type ApiLabel = 'API URL' | 'SFTP connection' | 'DB connection' | ''
+export const API_LABELS: { value: ApiLabel; label: string }[] = [
+  { value: 'API URL', label: 'API URL' },
+  { value: 'SFTP connection', label: 'SFTP connection (file)' },
+  { value: 'DB connection', label: 'DB connection' },
+  { value: '', label: 'Not used' },
+]
 
 export interface Preset {
   id: string
@@ -38,7 +50,7 @@ export interface Preset {
   group: PresetGroup
   description: string
   /** What goes in API USED for this step; '' = column not used. */
-  apiLabel: 'API URL' | 'SFTP connection' | ''
+  apiLabel: ApiLabel
   apiDefault?: string
   /** Added when the step is created. */
   cases: CaseTemplate[]
@@ -46,6 +58,11 @@ export interface Preset {
   extras: CaseTemplate[]
   /** Checks have no step number of their own (like Mapping / Job rows in the sheets). */
   numbered: boolean
+  /** Standard step: fixed in the app, cannot be edited or removed. */
+  builtIn?: boolean
+  /** Team entries: who looks after this entry. */
+  owner?: string
+  updatedAt?: string
 }
 
 const BIZOM_TOKEN_CASES: CaseTemplate[] = [
@@ -80,7 +97,7 @@ const PAYLOAD_AS_PER_REQ = (tcId: string, input: string): CaseTemplate => ({
   testType: 'Validation',
 })
 
-export const PRESETS: Preset[] = [
+const STANDARD: Omit<Preset, 'builtIn'>[] = [
   // ───────────── Authentication ─────────────
   {
     id: 'bizom-token',
@@ -109,7 +126,63 @@ export const PRESETS: Preset[] = [
     numbered: true,
   },
 
-  // ───────────── Source ─────────────
+  // ───────────── Source: one API, one file, one database ─────────────
+  {
+    id: 'source-api',
+    name: 'Get API',
+    title: 'Get_API',
+    group: 'Source',
+    description: 'Read data from an API (Bizom or client)',
+    apiLabel: 'API URL',
+    cases: [
+      { tcId: 'TC_API_003', input: 'Valid credential is given to get API and the interface is triggered', expected: 'API is returning valid data', testType: 'Positive' },
+      { tcId: 'TC_API_004', input: 'Invalid credentials are given to API and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
+      { tcId: 'TC_API_005', input: 'GET API is returning valid response', expected: 'For single and multiple data API response should be consistent', testType: 'Validation' },
+      { tcId: 'TC_API_006', input: 'GET API is returning valid response', expected: 'Batch execution is correctly happening', testType: 'Validation' },
+    ],
+    extras: [],
+    numbered: true,
+  },
+  {
+    id: 'file-read',
+    name: 'File Read',
+    title: 'File read',
+    group: 'Source',
+    description: 'Pick up a file from an SFTP folder',
+    apiLabel: 'SFTP connection',
+    apiDefault: '',
+    cases: [
+      { tcId: 'TC_SFTP_003', input: 'File is placed in path and interface is triggered', expected: 'File is getting read without any error', testType: 'Validation' },
+      ...SFTP_CONNECT,
+      { tcId: 'TC_SFTP_006', input: 'Batch size is set to 2 and interface is triggered', expected: 'Data should be read batch by batch\n\nComplete data is fetched', testType: 'Validation' },
+      { tcId: 'TC_SFTP_011', input: 'No file is present in new folder', expected: 'Only token step should execute', testType: 'Validation' },
+      SFTP_SETTINGS,
+      { tcId: 'TC_SFTP_008', input: 'Grouping is done correctly based on .....', expected: 'Grouping is done correctly based on invoice id\n\nAll the line items are included in the group', testType: 'Validation' },
+    ],
+    extras: [SFTP_PATH],
+    numbered: true,
+  },
+  {
+    id: 'source-db',
+    name: 'DB Read',
+    title: 'DB_Retrieve',
+    group: 'Source',
+    description: 'Read data from a database (query / table / procedure)',
+    apiLabel: 'DB connection',
+    cases: [
+      { tcId: 'TC_DB_001', input: 'Correct host and port is given and tested in terminal', expected: 'DB is whitelisted for all servers', testType: 'Positive' },
+      { tcId: 'TC_DB_002', input: 'Incorrect port and host is given and tested in terminal', expected: 'Connection should not be established', testType: 'Negative' },
+      { tcId: 'TC_DB_003', input: '', expected: 'Correct DB details are configured', testType: 'Validation' },
+      { tcId: 'TC_DB_004', input: 'Correct DB details are configured and interface is triggered', expected: 'DB is returning valid response', testType: 'Positive' },
+      { tcId: 'TC_DB_005', input: 'Incorrect DB credentials are given and interface is triggered', expected: 'It should throw some error message', testType: 'Negative' },
+      { tcId: 'TC_DB_006', input: 'DB is returning valid response', expected: 'Batch size is given as ..... and tested in the interface', testType: 'Validation' },
+      { tcId: 'TC_DB_007', input: '', expected: 'Mandatory step settings are added', testType: 'Validation' },
+    ],
+    extras: [
+      { tcId: 'TC_DB_008', input: 'DB is returning valid response', expected: 'Date filter is added to fetch data for ..... (e.g. 3 months)', testType: 'Validation' },
+    ],
+    numbered: true,
+  },
   {
     id: 'bizom-report',
     name: 'Bizom Report',
@@ -126,6 +199,120 @@ export const PRESETS: Preset[] = [
     extras: [],
     numbered: true,
   },
+
+  // ───────────── Destination: one API, one file, one database ─────────────
+  {
+    id: 'dest-api',
+    name: 'Post API',
+    title: 'Post_API',
+    group: 'Destination',
+    description: 'Send data to an API (Bizom or client)',
+    apiLabel: 'API URL',
+    cases: [
+      { tcId: 'TC_API_007', input: 'Correct payload and authentication are given to interface and triggered', expected: 'API responds with valid response', testType: 'Positive' },
+      { tcId: 'TC_API_008', input: 'Invalid credentials given to the API and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
+      { tcId: 'TC_API_009', input: 'Interface is triggered', expected: 'All data from get step is posted', testType: 'Validation' },
+      PAYLOAD_AS_PER_REQ('TC_API_010', 'Interface is triggered'),
+    ],
+    extras: [
+      { tcId: 'TC_API_017', input: 'Mandatory fields are missing in the request', expected: 'API should throw some error message\n\nAPI should return proper result flag', testType: 'Negative' },
+    ],
+    numbered: true,
+  },
+  {
+    id: 'file-write',
+    name: 'File Write',
+    title: 'File_Step',
+    group: 'Destination',
+    description: 'Write the data as a file to an SFTP folder',
+    apiLabel: 'SFTP connection',
+    apiDefault: '',
+    // As in the team's file-posting sheets (e.g. Retailer Master Okaya → LWS file).
+    cases: [
+      ...SFTP_CONNECT,
+      { tcId: 'TC_SFTP_003', input: 'GET_API is returning valid response. It is passed to File create step', expected: 'File is getting uploaded without any error', testType: 'Positive' },
+      { tcId: 'TC_SFTP_010', input: 'No data from get step', expected: 'Empty files are uploaded / not uploaded as per the requirement', testType: 'Validation' },
+      SFTP_PATH,
+      SFTP_SETTINGS,
+      { tcId: 'TC_SFTP_005', input: 'API is returning valid response', expected: 'Complete data from get step is uploaded in file', testType: 'Validation' },
+      { tcId: 'TC_SFTP_006', input: 'API is returning valid response', expected: 'Correct file name is configured', testType: 'Validation' },
+    ],
+    extras: [],
+    numbered: true,
+  },
+  {
+    id: 'dest-db',
+    name: 'DB Write',
+    title: 'DB_Write',
+    group: 'Destination',
+    description: 'Insert / update data in a database table',
+    apiLabel: 'DB connection',
+    cases: [
+      { tcId: 'TC_DB_009', input: 'Correct host and port is given and tested in terminal', expected: 'DB is whitelisted for all servers', testType: 'Positive' },
+      { tcId: 'TC_DB_010', input: 'Incorrect DB credentials are given and interface is triggered', expected: 'Connection should not be established\n\nIt should throw some error message', testType: 'Negative' },
+      { tcId: 'TC_DB_011', input: 'Previous step is returning valid response and interface is triggered', expected: 'All the records are inserted / updated in the target table', testType: 'Validation' },
+      { tcId: 'TC_DB_012', input: 'Mandatory columns are missing in the data', expected: 'Record is rejected\n\nProper error message is logged', testType: 'Negative' },
+      { tcId: 'TC_DB_013', input: '', expected: 'Mandatory step settings are added', testType: 'Validation' },
+    ],
+    extras: [
+      { tcId: 'TC_DB_014', input: 'Same record is sent again and the interface is triggered', expected: 'Duplicate records are handled as per the requirement (no duplicate rows)', testType: 'Validation' },
+    ],
+    numbered: true,
+  },
+
+  // ───────────── Checks ─────────────
+  {
+    id: 'mapping',
+    name: 'Mapping',
+    title: 'Mapping',
+    group: 'Checks',
+    description: 'Fields are mapped as per the mapping sheet',
+    apiLabel: '',
+    cases: [{ tcId: 'TC_MAP_001', input: '', expected: 'Mapping is done as per mapping sheet', testType: 'Validation' }],
+    extras: [],
+    numbered: false,
+  },
+  {
+    id: 'requirement',
+    name: 'Business Rule',
+    title: 'Requirement',
+    group: 'Checks',
+    description: 'A rule from the ticket, e.g. "skip rows where Doc No is blank"',
+    apiLabel: '',
+    cases: [{ tcId: 'TC_REQ_001', input: '', expected: '', testType: 'Validation' }],
+    extras: [],
+    numbered: false,
+  },
+  {
+    id: 'job',
+    name: 'Job Settings',
+    title: 'Job',
+    group: 'Checks',
+    description: 'Mandatory job settings are added',
+    apiLabel: '',
+    cases: [{ tcId: 'TC_JOB_001', input: '', expected: 'Mandatory job settings are added', testType: 'Validation' }],
+    extras: [],
+    numbered: false,
+  },
+  {
+    id: 'subloop',
+    name: 'Subloop',
+    title: 'Subloop',
+    group: 'Checks',
+    description: 'A subloop of the job (e.g. one call per record) is triggered correctly',
+    apiLabel: '',
+    cases: [{ tcId: 'TC_SUB_001', input: '', expected: 'Subloop is correctly triggered', testType: 'Validation' }],
+    extras: [],
+    // Has its own step number in the sheets ("3 / Subloop"), unlike the other checks.
+    numbered: true,
+  },
+]
+
+/** Standard steps: fixed, never edited. */
+export const PRESETS: Preset[] = STANDARD.map((p) => ({ ...p, builtIn: true }))
+
+/** Team entries the library starts with (until the team saves its own list). Editable like any team entry. */
+export const TEAM_START: Preset[] = ([
   {
     id: 'bizom-report-s3',
     name: 'Report S3 URL',
@@ -169,49 +356,9 @@ export const PRESETS: Preset[] = [
       { tcId: 'TC_CL_API_003', input: 'Valid credential is given to get API and the interface is triggered', expected: 'API is returning valid data', testType: 'Positive' },
       { tcId: 'TC_CL_API_004', input: 'Invalid credentials are given to API and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
       { tcId: 'TC_CL_API_005', input: 'GET API is returning valid response', expected: 'For single and multiple data API response should be consistent', testType: 'Validation' },
+      { tcId: 'TC_CL_API_006', input: 'GET API is returning valid response', expected: 'Batch execution is correctly happening', testType: 'Validation' },
     ],
-    extras: [{ tcId: 'TC_CL_API_006', input: 'GET API is returning valid response', expected: 'Batch execution is correctly happening', testType: 'Validation' }],
-    numbered: true,
-  },
-  {
-    id: 'file-read',
-    name: 'File Read (SFTP)',
-    title: 'File read',
-    group: 'Source',
-    description: 'Pick up a file from an SFTP folder',
-    apiLabel: 'SFTP connection',
-    apiDefault: '',
-    cases: [
-      { tcId: 'TC_SFTP_003', input: 'File is placed in path and interface is triggered', expected: 'File is getting read without any error', testType: 'Validation' },
-      ...SFTP_CONNECT,
-      { tcId: 'TC_SFTP_011', input: 'No file is present in new folder', expected: 'Only token step should execute', testType: 'Validation' },
-      SFTP_SETTINGS,
-    ],
-    extras: [
-      { tcId: 'TC_SFTP_006', input: 'Batch size is set to 2 and interface is triggered', expected: 'Data should be read batch by batch\n\nComplete data is fetched', testType: 'Validation' },
-      { tcId: 'TC_SFTP_008', input: 'Grouping is done correctly based on .....', expected: 'Grouping is done correctly based on invoice id\n\nAll the line items are included in the group', testType: 'Validation' },
-      SFTP_PATH,
-    ],
-    numbered: true,
-  },
-
-  // ───────────── Destination ─────────────
-  {
-    id: 'file-write',
-    name: 'File Write (SFTP)',
-    title: 'File_Step',
-    group: 'Destination',
-    description: 'Write the data as a file to an SFTP folder',
-    apiLabel: 'SFTP connection',
-    apiDefault: '',
-    cases: [
-      ...SFTP_CONNECT,
-      SFTP_PATH,
-      { tcId: 'TC_SFTP_003', input: 'Get API is returning valid response. It is passed to File step', expected: 'File is getting uploaded without any error', testType: 'Validation' },
-      SFTP_SETTINGS,
-      { tcId: 'TC_SFTP_010', input: 'No data from get step', expected: 'Empty files are skipped', testType: 'Validation' },
-    ],
-    extras: [{ tcId: 'TC_SFTP_005', input: 'API is returning valid response', expected: 'Complete data from get step is uploaded in file', testType: 'Validation' }],
+    extras: [],
     numbered: true,
   },
   {
@@ -247,46 +394,79 @@ export const PRESETS: Preset[] = [
     extras: [],
     numbered: true,
   },
-
-  // ───────────── Checks ─────────────
-  {
-    id: 'mapping',
-    name: 'Mapping',
-    title: 'Mapping',
-    group: 'Checks',
-    description: 'Fields are mapped as per the mapping sheet',
-    apiLabel: '',
-    cases: [{ tcId: 'TC_MAP_001', input: '', expected: 'Mapping is done as per mapping sheet', testType: 'Validation' }],
-    extras: [],
-    numbered: false,
-  },
-  {
-    id: 'requirement',
-    name: 'Business Rule',
-    title: 'Requirement',
-    group: 'Checks',
-    description: 'A rule from the ticket, e.g. "skip rows where Doc No is blank"',
-    apiLabel: '',
-    cases: [{ tcId: 'TC_REQ_001', input: '', expected: '', testType: 'Validation' }],
-    extras: [],
-    numbered: false,
-  },
-  {
-    id: 'job',
-    name: 'Job Settings',
-    title: 'Job',
-    group: 'Checks',
-    description: 'Mandatory job settings are added',
-    apiLabel: '',
-    cases: [{ tcId: 'TC_JOB_001', input: '', expected: 'Mandatory job settings are added', testType: 'Validation' }],
-    extras: [],
-    numbered: false,
-  },
-]
+] as Preset[]).map((p) => ({ ...p, owner: DEFAULT_OWNER, updatedAt: '2026-12-16T00:00:00.000Z' }))
 
 export const GROUPS: PresetGroup[] = ['Authentication', 'Source', 'Destination', 'Checks']
 
-export const presetById = (id: string) => PRESETS.find((p) => p.id === id)
+// ───────────── The shared library (standard + team entries) ─────────────
+
+interface LibraryState { version: number; team: Preset[]; loaded: boolean; error: string }
+let state: LibraryState = { version: 0, team: TEAM_START, loaded: false, error: '' }
+const listeners = new Set<() => void>()
+const emit = () => listeners.forEach((f) => f())
+const set = (next: Partial<LibraryState>) => { state = { ...state, ...next }; emit() }
+
+/** Every step offered in the library right now. */
+export const allPresets = (): Preset[] => [...PRESETS, ...state.team]
+export const teamPresets = (): Preset[] => state.team
+
+/** Also finds team entries that were since removed, so sheets made from them still show correctly. */
+export const presetById = (id: string): Preset | undefined =>
+  PRESETS.find((p) => p.id === id) ?? state.team.find((p) => p.id === id) ?? TEAM_START.find((p) => p.id === id)
+
+/** Standard step that replaces a team entry nobody has in the library any more. */
+const FALLBACK: Record<string, string> = {
+  'bizom-report-s3': 'source-api', 'bizom-get': 'source-api', 'client-get': 'source-api',
+  'bizom-post': 'dest-api', 'client-post': 'dest-api',
+}
+/** `id` if it is in the library now, else the closest standard step. */
+export const available = (id: string): string =>
+  PRESETS.some((p) => p.id === id) || state.team.some((p) => p.id === id) ? id : (FALLBACK[id] ?? id)
+
+interface ServerLibrary { version: number; presets: Preset[] }
+// A team entry that has since become a standard step (same id) is dropped: the standard one wins.
+const fromServer = (l: ServerLibrary): Preset[] =>
+  l.version === 0 ? TEAM_START : l.presets.filter((p) => !PRESETS.some((s) => s.id === p.id)).map((p) => ({ ...p, builtIn: false }))
+
+let loading: Promise<void> | null = null
+export function loadLibrary(): Promise<void> {
+  loading ??= api<ServerLibrary>('/library')
+    .then((l) => set({ version: l.version, team: fromServer(l), loaded: true, error: '' }))
+    .catch((e: Error) => set({ loaded: true, error: e.message }))
+    .finally(() => { loading = null })
+  return loading
+}
+
+/**
+ * Applies one change to the latest team list and saves it. If someone else saved in between,
+ * the change is applied again on top of theirs.
+ */
+export async function changeLibrary(change: (team: Preset[]) => Preset[], note = ''): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const l = await api<ServerLibrary>('/library')
+    const team = change(fromServer(l)).map(({ builtIn: _b, ...p }) => p)
+    try {
+      const saved = await api<ServerLibrary>('/library', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: l.version, presets: team, note }) })
+      set({ version: saved.version, team: fromServer(saved), loaded: true, error: '' })
+      return
+    } catch (e) {
+      if (attempt >= 2 || !/changed by someone else/.test((e as Error).message)) throw e
+    }
+  }
+}
+
+/** The library for React; loads it from the server once per page. */
+export function useLibrary(): { all: Preset[]; team: Preset[]; loaded: boolean; error: string } {
+  const s = useSyncExternalStore((f) => { listeners.add(f); return () => listeners.delete(f) }, () => state)
+  useEffect(() => { if (!state.loaded) void loadLibrary() }, [])
+  return { all: [...PRESETS, ...s.team], team: s.team, loaded: s.loaded, error: s.error }
+}
+
+/** A name not used by another entry of the same group (standard steps included). */
+export function nameTaken(name: string, group: PresetGroup, exceptId?: string): boolean {
+  const n = name.trim().toLowerCase()
+  return allPresets().some((p) => p.id !== exceptId && p.group === group && p.name.trim().toLowerCase() === n)
+}
 
 export const caseFrom = (t: CaseTemplate): TestCase => ({
   id: uid(),

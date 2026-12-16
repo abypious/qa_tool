@@ -10,15 +10,17 @@ import { copyCase, findCase, moveCase, removeCase, removeImage } from '../lib/do
 import { RedactDialog } from '../components/RedactDialog.tsx'
 import { reviewDoc, type Issue } from '../lib/checks.ts'
 import { FLOWS } from '../lib/detect.ts'
-import { driveConfigured, saveToDrive } from '../lib/drive.ts'
+import { driveConfigured, isSignedIn, loadGis, preloadDriveToken, saveToDrive, signIn } from '../lib/drive.ts'
+import { fingerprint, hash } from '../lib/dupes.ts'
 import { readImage } from '../lib/images.ts'
-import { presetById, stepFromPreset } from '../lib/library.ts'
+import { presetById, stepFromPreset, useLibrary } from '../lib/library.ts'
 import { backupSync, getDoc, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
 type SaveState = 'saved' | 'saving' | 'error'
 
 export function Builder({ id }: { id: string }) {
+  useLibrary() // team entries: steps show their labels and icons once the library has loaded
   const [doc, setDoc] = useState<QaDoc | null | undefined>(undefined)
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [error, setError] = useState<string>()
@@ -320,10 +322,14 @@ export function Builder({ id }: { id: string }) {
             setExpanded(new Set([caseId]))
             setTimeout(() => document.getElementById(`case-${caseId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
           }}
-          onSaved={(drive) => {
+          onSaved={(drive, opened, warning) => {
             mutate((d) => ({ ...d, drive }))
             setDialog(null)
-            setToast(<span>Saved to Google Drive. <a className="font-medium text-[#a8c7fa] underline" href={drive.link} target="_blank" rel="noreferrer">Open sheet</a></span>)
+            setToast(warning
+              ? <span>{warning} <a className="font-medium text-[#a8c7fa] underline" href={drive.link} target="_blank" rel="noreferrer">Open sheet</a></span>
+              : opened
+              ? <span>Opened in Google Sheets (new tab).</span>
+              : <span>Your Google Sheet is ready. <a className="font-medium text-[#a8c7fa] underline" href={drive.link} target="_blank" rel="noreferrer">Open in Google Sheets</a></span>)
           }}
           onDownloaded={(where) => { setDialog(null); setToast(where ? `Downloaded .xlsx · copy saved to ${where}` : 'Downloaded .xlsx') }}
         />
@@ -352,28 +358,58 @@ function DropZone({ active, onDrop }: { active: boolean; onDrop: (t: { preset?: 
   )
 }
 
+/** Content of the sheet as last put in Google Sheets. Bump the suffix when the upload itself changes (v2: links between tabs; v3: clean text, DB masking). */
+const driveHash = (doc: QaDoc) => `${hash(fingerprint(doc))}:v3`
+
 function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
   doc: QaDoc
   onClose: () => void
   onJump: (caseId: string) => void
-  onSaved: (d: NonNullable<QaDoc['drive']>) => void
+  onSaved: (d: NonNullable<QaDoc['drive']>, opened: boolean, warning?: string) => void
   onDownloaded: (serverCopy: string | null) => void
 }) {
   const issues = useMemo(() => reviewDoc(doc), [doc])
   const [busy, setBusy] = useState<'' | 'drive' | 'xlsx'>('')
   const [error, setError] = useState<string>()
   const errors = issues.filter((i) => i.level === 'error')
+  // Google's script ready before the click, so its sign-in window can open straight away.
+  // Drive token fetched now (from the server, no Google window), so the click can open the tab at once.
+  useEffect(() => { if (driveConfigured()) { void preloadDriveToken(); loadGis().catch(() => undefined) } }, [])
 
-  const toDrive = async () => {
+  /**
+   * Opens the QA sheet in Google Sheets. Google Sheets can only open a file that is in Drive, so the
+   * sheet is put in your Drive first (the same file every time, so the link never changes); when
+   * nothing changed since then, the existing Google Sheet just opens.
+   */
+  const openInSheets = async () => {
+    const contentHash = driveHash(doc)
+    if (doc.drive?.hash === contentHash) {
+      window.open(doc.drive.link, '_blank', 'noopener')
+      onClose()
+      return
+    }
     setBusy('drive')
     setError(undefined)
+    // Browsers only allow a new window right after a click, so whatever needs one happens first:
+    //  - not yet signed in to Drive: Google's sign-in window (the slow work comes after it);
+    //  - signed in: the tab the Google Sheet will open in.
+    const signedIn = isSignedIn() || (await preloadDriveToken()) // already loaded when the dialog opened
+    const access = signedIn ? null : signIn()
+    const tab = signedIn ? window.open('', '_blank') : null
+    if (tab) tab.document.write('<title>Opening in Google Sheets…</title><p style="font:16px system-ui,sans-serif;margin:2rem;color:#444">Preparing the Google Sheet…</p>')
     try {
-      const { buildWorkbook } = await import('../lib/exportXlsx.ts')
-      const blob = await buildWorkbook(doc)
-      await saveExport(`${sheetFileName(doc)}.xlsx`, blob).catch(() => undefined) // the Drive copy is what matters here
-      const r = await saveToDrive(blob, sheetFileName(doc), doc.drive?.fileId)
-      onSaved({ ...r, savedAt: new Date().toISOString() })
+      if (access) await access
+      const { buildWorkbook, sheetLinks } = await import('../lib/exportXlsx.ts')
+      const blob = await buildWorkbook(doc, { forGoogle: true })
+      const { warning, ...r } = await saveToDrive(blob, sheetFileName(doc), doc.drive?.fileId, sheetLinks(doc))
+      // Backup copy on the server, as downloaded (with Excel's own links); not worth waiting for.
+      void buildWorkbook(doc).then((x) => saveExport(`${sheetFileName(doc)}.xlsx`, x)).catch(() => undefined)
+      let opened = false
+      if (tab) { tab.location.href = r.link; opened = true } else opened = !!window.open(r.link, '_blank')
+      // Links not set: don't mark it up to date, so opening again retries them.
+      onSaved({ ...r, savedAt: new Date().toISOString(), hash: warning ? '' : contentHash }, opened, warning)
     } catch (e) {
+      tab?.close()
       setError((e as Error).message)
       setBusy('')
     }
@@ -400,8 +436,8 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
       onClose={onClose}
       footer={<>
         <Button variant="outline" icon={busy === 'xlsx' ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />} disabled={!!busy} onClick={toXlsx}>Download .xlsx</Button>
-        <Button variant="primary" icon={busy === 'drive' ? <Loader2 size={18} className="animate-spin" /> : <CloudUpload size={18} />} disabled={!!busy || !driveConfigured()} onClick={toDrive} title={driveConfigured() ? '' : 'Google sign-in is not set up yet (see README)'}>
-          {doc.drive ? 'Update Google Sheet' : 'Save to Google Drive'}
+        <Button variant="primary" icon={busy === 'drive' ? <Loader2 size={18} className="animate-spin" /> : <ExternalLink size={18} />} disabled={!!busy || !driveConfigured()} onClick={openInSheets} title={driveConfigured() ? 'Opens it as a Google Sheet in a new tab (kept in your Google Drive, same link every time)' : 'Google sign-in is not set up yet (see README)'}>
+          {busy === 'drive' ? 'Opening…' : 'Open in Google Sheets'}
         </Button>
       </>}
     >
@@ -409,8 +445,7 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
         <p className="text-muted">File name: <b className="text-ink">{sheetFileName(doc)}</b></p>
         {doc.drive && (
           <p className="flex items-center gap-2 text-muted">
-            Already in Drive — updating keeps the same link.
-            <a href={doc.drive.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">Open <ExternalLink size={14} /></a>
+            {doc.drive.hash === driveHash(doc) ? 'The Google Sheet is up to date.' : 'Changed since it was last opened in Google Sheets — opening updates it (same link).'}
           </p>
         )}
         {!driveConfigured() && <p className="rounded-lg bg-part-soft p-3 text-part">Google sign-in is not set up yet, so only Download is available. See README → “Google Drive”.</p>}

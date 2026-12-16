@@ -11,14 +11,58 @@ const thin = { style: 'thin' as const, color: { argb: 'FF999999' } }
 const box = { top: medium, left: medium, bottom: medium, right: medium }
 const fill = (rgb: string): ExcelJS.Fill => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${rgb}` } })
 
-export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
+/** First test-case row on Sheet1 (rows 1–6 are the header). */
+const FIRST_ROW = 7
+const ACTUAL_COL = 5
+const BACK = '← back to Sheet1'
+
+/**
+ * A cell that links to another tab, for Google Sheets: there the links are set after the upload,
+ * once Google has given each tab its id (gid). `text[from, from + length)` is the link.
+ */
+export interface SheetLink { sheet: string; row: number; col: number; text: string; from: number; length: number; to: string; toCell: string }
+
+export function sheetLinks(doc: QaDoc): SheetLink[] {
+  const model = buildSheet(doc)
+  const out: SheetLink[] = []
+  const rowOf = new Map<string, number>()
+  model.rows.forEach((row, i) => {
+    const r = FIRST_ROW + i
+    if (!rowOf.has(row.caseId)) rowOf.set(row.caseId, r)
+    if (!row.evidenceSheet) return
+    const from = row.actual.lastIndexOf(row.evidenceSheet)
+    out.push({ sheet: 'Sheet1', row: r, col: ACTUAL_COL, text: row.actual, from, length: row.evidenceSheet.length, to: row.evidenceSheet, toCell: 'A1' })
+  })
+  for (const ev of model.evidence) {
+    const text = `${ev.title}   ${BACK}`
+    out.push({ sheet: ev.name, row: 1, col: 1, text, from: text.length - BACK.length, length: BACK.length, to: 'Sheet1', toCell: `E${rowOf.get(ev.caseId) ?? FIRST_ROW}` })
+  }
+  return out
+}
+
+/**
+ * Column A holds the header labels (14pt bold) and the step labels (bold): wide enough for the longest
+ * of them on one line, never narrower than 22 (so short sheets look the same), never wider than 40.
+ */
+export function colAWidth(model: { header: [string, string][]; rows: { stepLabel?: string | null }[] }): number {
+  const header = Math.max(0, ...model.header.map(([label]) => label.length * 1.45))
+  const steps = Math.max(0, ...model.rows.map((r) => (r.stepLabel ?? '').length * 1.15))
+  return Math.min(40, Math.max(22, Math.ceil(Math.max(header, steps) + 3)))
+}
+
+/**
+ * forGoogle: no links between tabs in the file. Google's conversion turns those into bare "#gid=…" text;
+ * instead the cells keep their plain text ("Sheet6", "← back to Sheet1") and the links are set after
+ * the upload (drive.ts setTabLinks), when the tabs have their ids.
+ */
+export async function buildWorkbook(doc: QaDoc, opts: { forGoogle?: boolean } = {}): Promise<Blob> {
   const model = buildSheet(doc)
   const wb = new ExcelJS.Workbook()
   wb.creator = 'QA Tool'
   wb.created = new Date()
 
   const ws = wb.addWorksheet('Sheet1', { views: [{ state: 'frozen', ySplit: 6 }] })
-  ws.columns = [12, 18, 34, 34, 60, 16, 34, 26, 14].map((width) => ({ width }))
+  ws.columns = [colAWidth(model), 18, 34, 34, 60, 16, 34, 26, 14].map((width) => ({ width }))
 
   // Header block (rows 1-4)
   model.header.forEach(([label, value], i) => {
@@ -58,7 +102,7 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
   })
 
   // Test cases
-  const first = 7
+  const first = FIRST_ROW
   model.rows.forEach((row, i) => {
     const r = first + i
     const values = [row.stepLabel ?? null, row.tcId, row.input, row.expected, row.actual, row.status, row.apiUsed ?? null, row.remarks, row.testType]
@@ -69,7 +113,7 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
       c.alignment = { vertical: 'top', wrapText: true, horizontal: ci === 0 ? 'center' : undefined }
       c.border = { top: thin, left: thin, bottom: thin, right: thin }
     })
-    if (row.evidenceSheet) {
+    if (row.evidenceSheet && !opts.forGoogle) {
       // Clicking the ACTUAL OUTPUT cell opens the case's screenshot sheet.
       const c = ws.getCell(r, 5)
       c.value = { text: row.actual, hyperlink: `#'${row.evidenceSheet}'!A1`, tooltip: `Open ${row.evidenceSheet}` }
@@ -97,8 +141,13 @@ export async function buildWorkbook(doc: QaDoc): Promise<Blob> {
     s.getColumn(1).width = 160
     const head = s.getCell(1, 1)
     // The title links back to the test case row on Sheet1.
-    head.value = { text: `${ev.title}   ← back to Sheet1`, hyperlink: `#'Sheet1'!E${rowOf.get(ev.caseId) ?? first}`, tooltip: 'Back to the test case' }
-    head.font = { name: FONT, bold: true, size: 12, color: { argb: 'FF1155CC' }, underline: true }
+    if (opts.forGoogle) {
+      head.value = `${ev.title}   ${BACK}`
+      head.font = { name: FONT, bold: true, size: 12 }
+    } else {
+      head.value = { text: `${ev.title}   ${BACK}`, hyperlink: `#'Sheet1'!E${rowOf.get(ev.caseId) ?? first}`, tooltip: 'Back to the test case' }
+      head.font = { name: FONT, bold: true, size: 12, color: { argb: 'FF1155CC' }, underline: true }
+    }
     let row = 2 // 0-based anchor row for images
     for (const img of ev.images) {
       const ext = img.dataUrl.startsWith('data:image/jpeg') ? 'jpeg' : 'png'

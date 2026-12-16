@@ -55,7 +55,7 @@ export function formatSftp(raw: string): string | null {
 }
 
 /** Applies the right rule for a step's API USED field. */
-export function normalizeApiUsed(raw: string, kind: 'API URL' | 'SFTP connection' | ''): string {
+export function normalizeApiUsed(raw: string, kind: 'API URL' | 'SFTP connection' | 'DB connection' | ''): string {
   if (kind === 'SFTP connection') return formatSftp(raw) ?? raw.trim()
   if (kind === 'API URL') return cleanApiUrl(raw).trim()
   return raw.trim()

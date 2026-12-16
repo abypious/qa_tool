@@ -3,7 +3,8 @@ import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { expect, it } from 'vitest'
 import { detectInterface } from './detect.ts'
-import { buildWorkbook } from './exportXlsx.ts'
+import { buildWorkbook, colAWidth, sheetLinks } from './exportXlsx.ts'
+import { setTabLinks } from './drive.ts'
 import { stepFromPreset } from './library.ts'
 import { buildSheet } from './sheetModel.ts'
 import { applyLinks, guessPreset, importQaWorkbook, splitStepLabel, stripSheetRefs, toStatus } from './importXlsx.ts'
@@ -32,11 +33,11 @@ function sampleDoc(): QaDoc {
 it('builds the sheet model like the existing QA sheets', () => {
   const m = buildSheet(sampleDoc())
   expect(m.header[2]).toEqual(['Flow', 'API to File'])
-  // token(2) + report(3) + s3(2) + file(6) + job(1)
-  expect(m.rows).toHaveLength(14)
+  // token(2) + report(3) + s3(2) + file(8) + job(1)
+  expect(m.rows).toHaveLength(16)
   expect(m.rows[0]!.stepLabel).toBe('1\n\nToken')
   expect(m.rows[0]!.stepSpan).toBe(2)
-  expect(m.rows[13]!.stepLabel).toBe('Job') // checks have no number
+  expect(m.rows[15]!.stepLabel).toBe('Job') // checks have no number
   expect(m.rows[0]!.actual).toContain('"Token":"********"')
   expect(m.evidence).toHaveLength(1)
   expect(m.evidence[0]!.name).toBe('Sheet2')
@@ -148,4 +149,69 @@ it('turns links to Google Sheet tabs (…/edit?gid=…) into the screenshots of 
   expect(redo.steps[0]!.cases[1]!.actual).toContain('gid=222')
   expect(redo.steps[0]!.cases[1]!.evidence).toEqual([])
   expect(redo.warnings.join()).toContain('Sheet2 (1 screenshot) is not linked')
+})
+
+it('describes the links between tabs, with only the tab name as the link', () => {
+  const doc = sampleDoc()
+  const file = doc.steps.find((s) => s.presetId === 'file-write')!
+  file.cases[1]!.evidence = ['ev1']
+  file.cases[1]!.actual = 'Connection refused'
+  const links = sheetLinks(doc)
+  const main = links.filter((l) => l.sheet === 'Sheet1')
+  expect(main.map((l) => [l.text, l.text.slice(l.from, l.from + l.length), l.to])).toEqual([
+    ['Sheet2', 'Sheet2', 'Sheet2'],
+    ['Connection refused\n\n(see Sheet3)', 'Sheet3', 'Sheet3'],
+  ])
+  const back = links.find((l) => l.sheet === 'Sheet2')!
+  expect(back.text.slice(back.from)).toBe('← back to Sheet1')
+  expect(back.to).toBe('Sheet1')
+  expect(back.toCell).toBe(`E${main[0]!.row}`)
+})
+
+it('sets those links in Google Sheets once the tabs have their ids', async () => {
+  const doc = sampleDoc()
+  const calls: { url: string; body?: { requests: { updateCells: { range: { sheetId: number; startRowIndex: number }; rows: { values: { userEnteredValue: { stringValue: string }; textFormatRuns: { startIndex: number; format: { link?: { uri: string } } }[] }[] }[] } }[] } }[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    if (url.includes('?fields=')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 0, title: 'Sheet1' } }, { properties: { sheetId: 555, title: 'Sheet2' } }] }))
+    return new Response('{}')
+  }) as typeof fetch
+  try {
+    expect(await setTabLinks('DOC', sheetLinks(doc), 'tok')).toBeUndefined()
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  const reqs = calls[1]!.body!.requests.map((r) => r.updateCells)
+  const toTab = reqs.find((r) => r.range.sheetId === 0)!
+  expect(toTab.rows[0]!.values[0]!.userEnteredValue.stringValue).toBe('Sheet2')
+  expect(toTab.rows[0]!.values[0]!.textFormatRuns[0]!.format.link!.uri).toBe('https://docs.google.com/spreadsheets/d/DOC/edit?gid=555#gid=555')
+  const backReq = reqs.find((r) => r.range.sheetId === 555)!
+  expect(backReq.range.startRowIndex).toBe(0)
+  const runs = backReq.rows[0]!.values[0]!.textFormatRuns
+  expect(runs[0]!.format.link).toBeUndefined() // the title is plain text
+  expect(runs[1]!.format.link!.uri).toMatch(/gid=0#gid=0&range=E\d+$/)
+})
+
+it('explains a Google Sheets API that is not turned on', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async () => new Response('{"error":{"message":"Google Sheets API has not been used in project 123456789 before or it is disabled"}}', { status: 403 })) as unknown as typeof fetch
+  try {
+    expect(await setTabLinks('DOC', sheetLinks(sampleDoc()), 'tok')).toMatch(/“Google Sheets API” is off for Google Cloud project 123456789\. Turn it on at .*project=123456789/)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+it('uploads to Google without links between tabs, and column A fits its labels', async () => {
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(await (await buildWorkbook(sampleDoc(), { forGoogle: true })).arrayBuffer())
+  const ws = wb.getWorksheet('Sheet1')!
+  const cells: unknown[] = []
+  wb.worksheets.forEach((s) => s.eachRow((r) => r.eachCell((c) => cells.push(c.value))))
+  expect(cells.some((v) => typeof v === 'object' && v !== null && 'hyperlink' in v)).toBe(false)
+  expect(String(wb.getWorksheet('Sheet2')!.getCell('A1').value)).toContain('← back to Sheet1')
+  expect(ws.getColumn(1).width).toBeGreaterThanOrEqual(22)
+  expect(colAWidth({ header: [['Interface Name', '']], rows: [{ stepLabel: 'Bizom_Report_S3_Read' }] })).toBeGreaterThanOrEqual(24)
+  expect(colAWidth({ header: [], rows: [{ stepLabel: 'x'.repeat(80) }] })).toBe(40)
 })

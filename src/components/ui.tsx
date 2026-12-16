@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react'
-import { OWNERS } from '../lib/types.ts'
+import { useOwnerNames } from '../lib/auth.ts'
 import { X } from 'lucide-react'
 import type { Status } from '../lib/types.ts'
 
@@ -77,7 +77,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 
 /** Owner picker: the team list, plus the current name if it is someone else. */
 export function OwnerSelect({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
-  const names: string[] = [...OWNERS]
+  const names: string[] = [...useOwnerNames()]
   if (value && !names.includes(value)) names.push(value)
   return (
     <select className={cx(inputCls, 'px-2', className)} value={value} onChange={(e) => onChange(e.target.value)}>

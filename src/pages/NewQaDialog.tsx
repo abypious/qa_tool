@@ -1,12 +1,13 @@
+import { myName } from '../lib/auth.ts'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight, Sparkles } from 'lucide-react'
 import { go } from '../App.tsx'
 import { Button, Dialog, Field, inputCls, AutoText, OwnerSelect } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
-import { presetById, stepFromPreset } from '../lib/library.ts'
+import { presetById, stepFromPreset, useLibrary } from '../lib/library.ts'
 import { loadClients } from '../lib/clients.ts'
 import { saveDoc } from '../lib/store.ts'
-import { DEFAULT_OWNER, sheetFileName, today, uid, type QaDoc } from '../lib/types.ts'
+import { sheetFileName, today, uid, type QaDoc } from '../lib/types.ts'
 import { dupKey } from '../lib/dupes.ts'
 
 /** Accepts a pasted file name too: "STCD_X_To_Y_Dev_11-12-2026.xlsx" → "X_To_Y_Dev" (+ its date). */
@@ -18,9 +19,10 @@ export function normalizeName(raw: string): { name: string; date?: string } {
 }
 
 export function NewQaDialog({ clients, existing = [], onClose }: { clients: string[]; existing?: QaDoc[]; onClose: () => void }) {
+  useLibrary() // suggested steps only use entries that are in the library
   const [ticketNo, setTicketNo] = useState('')
   const [client, setClient] = useState('')
-  const [owner, setOwner] = useState(DEFAULT_OWNER)
+  const [owner, setOwner] = useState(myName)
   const [rawName, setRawName] = useState('')
   const [flowOverride, setFlowOverride] = useState('')
   const [notes, setNotes] = useState('')

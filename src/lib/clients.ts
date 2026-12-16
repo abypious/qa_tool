@@ -1,3 +1,5 @@
+import { api } from './store.ts'
+
 /** Client list (same fields as the OIP Work Tracker), stored on the server in clients.json. */
 
 export interface Client {
@@ -26,21 +28,7 @@ export const emptyClient = (name = ''): Client => ({ name, priority: 'MED', env:
 
 export const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-async function call<T>(init?: RequestInit): Promise<T> {
-  let res: Response
-  try {
-    res = await fetch('/api/clients', init)
-  } catch {
-    throw new Error('The QA Tool server is not running. Start it with “npm run dev”.')
-  }
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { message?: string } | null
-    throw new Error(body?.message ?? `Server error ${res.status}.`)
-  }
-  return (await res.json()) as T
-}
-
-export const loadClients = () => call<ClientList>()
+export const loadClients = () => api<ClientList>('/clients')
 
 export const saveClients = (list: ClientList) =>
-  call<ClientList>({ method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) })
+  api<ClientList>('/clients', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) })

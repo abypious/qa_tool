@@ -108,7 +108,7 @@ export class SheetStore {
   }
 
   /** Saves the sheet. Screenshots arriving with image data are written once; the rest are kept as they are. */
-  put(sheet: Sheet): Promise<{ updatedAt: string }> {
+  put(sheet: Sheet): Promise<{ updatedAt: string; created: boolean }> {
     return this.#locked(sheet.id, async () => {
       const before = await this.#readOne(sheet.id)
       const dir = this.#dir(sheet.id)
@@ -139,7 +139,7 @@ export class SheetStore {
       for (const [id, e] of known) {
         if (!keep.has(id) && e.file) await this.#fs.remove(`${dir}/images/${e.file}`).catch((err: unknown) => console.warn(`[sheets] could not delete ${e.file}`, err))
       }
-      return { updatedAt: saved.updatedAt }
+      return { updatedAt: saved.updatedAt, created: !before }
     })
   }
 

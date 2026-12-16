@@ -60,7 +60,8 @@ export interface QaDoc {
   ticketNotes: string
   steps: Step[]
   evidence: Evidence[]
-  drive?: { fileId: string; link: string; savedAt: string }
+  /** The Google Sheet made from this QA sheet; `hash` = content when it was last uploaded. */
+  drive?: { fileId: string; link: string; savedAt: string; hash?: string }
   createdAt: string
   updatedAt: string
 }

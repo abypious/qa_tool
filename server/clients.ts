@@ -41,16 +41,19 @@ export function cleanClient(raw: Record<string, unknown>): ClientRow | null {
 export class ClientStore {
   readonly #fs: RemoteFs
   readonly #path: string
+  readonly #fresh: boolean
   #cache: ClientList | null = null
   #lock: Promise<unknown> = Promise.resolve()
 
-  constructor(fs: RemoteFs, basePath: string) {
+  /** fresh: read the file on every request (serverless, where several copies of the API run). */
+  constructor(fs: RemoteFs, basePath: string, opts: { fresh?: boolean } = {}) {
     this.#fs = fs
     this.#path = `${basePath}/clients.json`
+    this.#fresh = !!opts.fresh
   }
 
   async get(): Promise<ClientList> {
-    if (this.#cache) return this.#cache
+    if (this.#cache && !this.#fresh) return this.#cache
     if (!(await this.#fs.exists(this.#path))) return { version: 0, me: '', clients: [] }
     const parsed = JSON.parse((await this.#fs.read(this.#path)).toString('utf8')) as Partial<ClientList>
     this.#cache = {

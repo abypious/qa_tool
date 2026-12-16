@@ -1,3 +1,4 @@
+import { myName } from '../lib/auth.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowRight, FileSpreadsheet, Link2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
@@ -11,7 +12,7 @@ import { getDoc, listDocs, saveDoc } from '../lib/store.ts'
 import { identical, sameQa } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { showNotice } from '../lib/notice.ts'
-import { DEFAULT_OWNER, sheetFileName, today, uid, type Evidence, type QaDoc } from '../lib/types.ts'
+import { sheetFileName, today, uid, type Evidence, type QaDoc } from '../lib/types.ts'
 import { normalizeName } from './NewQaDialog.tsx'
 
 /** Upload an existing QA sheet (.xlsx) and continue from it: everything is kept, change only what differs. */
@@ -20,7 +21,7 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
   const [fileName, setFileName] = useState('')
   const [ticketNo, setTicketNo] = useState('')
   const [client, setClient] = useState('')
-  const [owner, setOwner] = useState(DEFAULT_OWNER)
+  const [owner, setOwner] = useState(myName)
   const [name, setName] = useState('')
   const [flow, setFlow] = useState('')
   const [keepResults, setKeepResults] = useState(true)

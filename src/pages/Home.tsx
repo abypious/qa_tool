@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, Building2, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
+import { BookOpen, Building2, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
 import { ImportDialog } from './ImportDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
 import { ClientsView } from './ClientsView.tsx'
+import { UsersView } from './UsersView.tsx'
+import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
 import { deleteDoc, getDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
 import { duplicateGroups, identical, keeperOf } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { driveConfigured } from '../lib/drive.ts'
-import { OWNERS, ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
+import { ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
 
-export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients'; initialClient?: string }) {
+export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users'; initialClient?: string }) {
+  const me = useMe()!
+  const ownerNames = useOwnerNames()
   const [docs, setDocs] = useState<QaDoc[] | null>(null)
   const [error, setError] = useState<string>()
   const [creating, setCreating] = useState(false)
@@ -116,13 +120,22 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
           <NavItem active={view === 'clients'} icon={<Building2 size={18} />} onClick={() => go({ page: 'clients' })}>Client list</NavItem>
+          <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>{me.role === 'admin' ? 'Users' : 'My activity'}</NavItem>
         </nav>
-        <div className="mt-auto space-y-2 px-4 py-3 text-xs text-faint">
+        <div className="mt-auto flex items-center gap-2.5 rounded-2xl px-3 py-2" title={me.email}>
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#e8f0fe] text-xs font-medium text-[#1967d2]">{me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm">{me.name}</div>
+            <div className="truncate text-xs text-faint">{me.email}</div>
+          </div>
+          <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={16} /></IconButton>
+        </div>
+        <div className="space-y-2 px-4 py-3 text-xs text-faint">
           <div className="flex items-start gap-1.5" title={storage ?? ''}>
             <HardDrive size={14} className="mt-px shrink-0" />
             <span className="break-all">{storage ? `Stored on ${storage}` : 'Storage server not reachable'}</span>
           </div>
-          {driveConfigured() ? 'Google Drive: ready (sign in when you save)' : 'Google Drive: not set up — see README. Download .xlsx works.'}
+          {driveConfigured() ? 'Google Sheets: ready (Share → Open in Google Sheets)' : 'Google Drive: not set up — see README. Download .xlsx works.'}
         </div>
       </aside>
 
@@ -130,6 +143,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
       <main className="my-3 mr-3 flex min-w-0 flex-1 flex-col rounded-3xl bg-surface">
         {view === 'library' ? (
           <LibraryView />
+        ) : view === 'users' ? (
+          <UsersView />
         ) : view === 'clients' ? (
           <ClientsView onOpenSheets={(c) => go({ page: 'home', client: c })} />
         ) : (
@@ -143,7 +158,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
               <div className="mt-4 flex justify-center gap-2">
                 <FilterChip label="Flow" value={flow} options={['API to File', 'File to API', 'API to API', 'File to File']} onChange={setFlow} />
                 <FilterChip label="Client" value={client} options={clients} onChange={setClient} />
-                <FilterChip label="Owner" value={owner} options={[...new Set([...OWNERS, ...(docs ?? []).map(ownerOf)])]} onChange={setOwner} />
+                <FilterChip label="Owner" value={owner} options={[...new Set([...ownerNames, ...(docs ?? []).map(ownerOf)])]} onChange={setOwner} />
               </div>
             </div>
 

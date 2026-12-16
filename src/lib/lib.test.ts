@@ -66,6 +66,18 @@ group('maskSecrets', () => {
     expect(maskSecrets(already)).toBe(already)
   })
 
+  it('masks DB connection details', () => {
+    expect(maskSecrets('com.microsoft.sqlserver.jdbc.SQLServerDriver|jdbc:sqlserver://10.1.2.3:1433;databaseName=sales|report_user|S3cret!pw|5')).toBe(
+      'com.microsoft.sqlserver.jdbc.SQLServerDriver|jdbc:sqlserver://10.1.2.3:1433;databaseName=sales|report_***|*****|5',
+    )
+    expect(maskSecrets('jdbc:mysql://db.example:3306/app?user=app&password=hunter2')).toBe('jdbc:mysql://db.example:3306/app?user=app&password=********')
+    expect(maskSecrets('Server=db;Database=x;User Id=sa;Password=hunter2;')).toBe('Server=db;Database=x;User Id=sa;Password=********;')
+    const tpl = 'jdbc:sqlserver://h;password=${configs.db.password}'
+    expect(maskSecrets(tpl)).toBe(tpl)
+    const already = 'org.postgresql.Driver|jdbc:postgresql://h/db|report_***|*****|5'
+    expect(maskSecrets(already)).toBe(already)
+  })
+
   it('masks XML secrets', () => {
     expect(maskSecrets('<Password>hunter2</Password>')).toBe('<Password>********</Password>')
   })

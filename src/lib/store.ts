@@ -6,7 +6,7 @@ import type { Evidence, QaDoc } from './types.ts'
  * file at a time, the sheet itself is sent as text, and exports are sent in parts.
  */
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
     res = await fetch(`/api${path}`, init)
@@ -16,7 +16,9 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 502 && !res.headers.get('content-type')?.includes('json')) throw new Error('The QA Tool server is not reachable. Check your connection (locally: start it with “npm run dev”).')
   if (res.status === 413) throw new Error('That was too large for the server to accept in one request.')
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { message?: string } | null
+    const body = (await res.json().catch(() => null)) as { message?: string; signIn?: boolean } | null
+    // Session expired or the person was removed: back to the sign-in screen (see auth.ts).
+    if (res.status === 401 && body?.signIn) window.dispatchEvent(new Event('qa:sign-in-needed'))
     throw new Error(body?.message ?? `Server error ${res.status}.`)
   }
   return (res.status === 204 ? undefined : await res.json()) as T

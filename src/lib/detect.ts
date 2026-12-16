@@ -6,7 +6,9 @@
  *   Attendance_Bizom_API_To_File_Dev                     → API to File  (Bizom API → SFTP file)
  */
 
-export type EndKind = 'API' | 'FILE' | 'REPORT' | 'UNKNOWN'
+import { available } from './library.ts'
+
+export type EndKind = 'API' | 'FILE' | 'DB' | 'REPORT' | 'UNKNOWN'
 
 export interface Endpoint {
   kind: EndKind
@@ -40,11 +42,12 @@ function endpoint(tokens: string[]): Endpoint & { reportId?: string } {
   for (let i = t.length - 1; i >= 0; i--) {
     if (t[i] === 'api' || t[i] === 'apis') return { kind: 'API', bizom }
     if (t[i] === 'file' || t[i] === 'files' || t[i] === 'sftp' || t[i] === 'csv' || t[i] === 'ftp') return { kind: 'FILE', bizom }
+    if (t[i] === 'db' || t[i] === 'database' || t[i] === 'sql' || t[i] === 'table') return { kind: 'DB', bizom }
   }
   return { kind: 'UNKNOWN', bizom }
 }
 
-const word = (k: EndKind) => (k === 'FILE' ? 'File' : k === 'UNKNOWN' ? '?' : 'API')
+const word = (k: EndKind) => (k === 'FILE' ? 'File' : k === 'DB' ? 'DB' : k === 'UNKNOWN' ? '?' : 'API')
 
 export function detectInterface(name: string): Detection {
   const notes: string[] = []
@@ -66,8 +69,8 @@ export function detectInterface(name: string): Detection {
 
   const src = endpoint(left)
   const tgt = endpoint(right)
-  if (src.kind === 'UNKNOWN') notes.push('Could not tell whether the source is an API or a file.')
-  if (tgt.kind === 'UNKNOWN') notes.push('Could not tell whether the destination is an API or a file.')
+  if (src.kind === 'UNKNOWN') notes.push('Could not tell whether the source is an API, a file or a database.')
+  if (tgt.kind === 'UNKNOWN') notes.push('Could not tell whether the destination is an API, a file or a database.')
 
   // A side that is not explicitly Bizom: if the other side is a client system, assume this side is Bizom.
   if (!src.bizom && !tgt.bizom && src.kind !== 'UNKNOWN' && tgt.kind !== 'UNKNOWN') {
@@ -89,13 +92,16 @@ export function presetsFor(src: Endpoint, tgt: Endpoint): string[] {
   if (src.kind === 'REPORT') out.push('bizom-report', 'bizom-report-s3')
   else if (src.kind === 'API') out.push(src.bizom ? 'bizom-get' : 'client-get')
   else if (src.kind === 'FILE') out.push('file-read')
+  else if (src.kind === 'DB') out.push('source-db')
 
   if (tgt.kind === 'FILE') out.push('file-write')
   else if (tgt.kind === 'API') out.push(tgt.bizom ? 'bizom-post' : 'client-post')
+  else if (tgt.kind === 'DB') out.push('dest-db')
 
   if (src.kind !== 'REPORT') out.push('mapping')
   out.push('job')
-  return out
+  // A team entry someone removed from the library is replaced by the matching standard step.
+  return out.map(available)
 }
 
 /** Flow chosen by hand (when the name cannot be read). */
@@ -105,11 +111,16 @@ export function presetsForFlow(flow: string): string[] {
     case 'File to API': return presetsFor({ kind: 'FILE', bizom: false }, { kind: 'API', bizom: true })
     case 'API to API': return presetsFor({ kind: 'API', bizom: false }, { kind: 'API', bizom: true })
     case 'File to File': return ['bizom-token', 'file-read', 'file-write', 'mapping', 'job']
+    case 'DB to API': return presetsFor({ kind: 'DB', bizom: false }, { kind: 'API', bizom: true })
+    case 'API to DB': return presetsFor({ kind: 'API', bizom: true }, { kind: 'DB', bizom: false })
+    case 'DB to File': return ['bizom-token', 'source-db', 'file-write', 'mapping', 'job']
+    case 'File to DB': return ['bizom-token', 'file-read', 'dest-db', 'mapping', 'job']
+    case 'DB to DB': return ['client-token', 'source-db', 'dest-db', 'mapping', 'job']
     default: return ['bizom-token', 'job']
   }
 }
 
-export const FLOWS = ['API to File', 'File to API', 'API to API', 'File to File']
+export const FLOWS = ['API to File', 'File to API', 'API to API', 'File to File', 'DB to API', 'API to DB', 'DB to File', 'File to DB', 'DB to DB']
 
 export function describe(d: Detection): string {
   if (!d.ok) return ''
