@@ -86,11 +86,12 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
       draggable={draggable}
       onDragStart={(e) => { if (e.target !== e.currentTarget) return; e.dataTransfer.setData(DND_STEP, step.id); e.dataTransfer.effectAllowed = 'move'; onDragState(true) }}
       onDragEnd={() => { setDraggable(false); onDragState(false) }}
-      className="overflow-hidden rounded-2xl border border-line border-l-4 bg-surface"
+      className="rounded-2xl border border-line border-l-4 bg-surface"
       style={{ borderLeftColor: stage.edge }}
     >
-      {/* Tinted by what the step does: token, get, post, SFTP file, database or check. */}
-      <header className="flex items-center gap-2 py-2 pr-2 pl-1" style={{ background: stage.soft }}>
+      {/* Tinted by what the step does: token, get, post, SFTP file, database or check. Rounded itself (not
+          clipped by the card), so menus of the test cases can open past the card's edge. */}
+      <header className="flex items-center gap-2 rounded-tl-[12px] rounded-tr-[15px] py-2 pr-2 pl-1" style={{ background: stage.soft }}>
         <span
           onMouseDown={() => setDraggable(true)}
           onMouseUp={() => setDraggable(false)}

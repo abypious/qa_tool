@@ -15,7 +15,7 @@ import { fingerprint, hash } from '../lib/dupes.ts'
 import { imagesFrom, readImage } from '../lib/images.ts'
 import { STAGE, stageOf } from '../lib/stage.ts'
 import { PresetIcon } from '../components/PresetIcon.tsx'
-import { apiSide, presetById, sideTcId, stepFromPreset, tagApiCases, useLibrary } from '../lib/library.ts'
+import { apiSide, idsOutside, presetById, sideTcId, stepFromPreset, tagApiCases, uniqueTcIds, useLibrary } from '../lib/library.ts'
 import { backupSync, getDoc, loadImages, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
@@ -109,13 +109,14 @@ export function Builder({ id }: { id: string }) {
   const mapStep = useCallback((stepId: string, fn: (s: Step) => Step) => mutate((d) => ({ ...d, steps: d.steps.map((s) => (s.id === stepId ? fn(s) : s)) })), [mutate])
 
   const insertPreset = useCallback((presetId: string, index?: number) => {
-    const step = stepFromPreset(presetId)
+    const fresh = stepFromPreset(presetId)
     mutate((d) => {
       const steps = [...d.steps]
-      steps.splice(index ?? steps.length, 0, step)
+      // Its test case numbers must not repeat ones already in the sheet.
+      steps.splice(index ?? steps.length, 0, uniqueTcIds(fresh, d.steps.flatMap((s) => s.cases.map((c) => c.tcId))))
       return { ...d, steps }
     })
-    setTimeout(() => document.getElementById(`step-${step.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50)
+    setTimeout(() => document.getElementById(`step-${fresh.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50)
   }, [mutate])
 
   const moveStep = useCallback((stepId: string, to: number) => mutate((d) => {
@@ -202,9 +203,18 @@ export function Builder({ id }: { id: string }) {
   const stepActions = (step: Step, index: number): StepActions => ({
     rename: (title) => mapStep(step.id, (s) => ({ ...s, title })),
     // The URL tells whose API it is: its API test cases become TC_BZ_API_… (Bizom) or TC_CL_API_… (client).
-    setApi: (apiUsed) => mapStep(step.id, (s) => tagApiCases({ ...s, apiUsed })),
+    setApi: (apiUsed) => mutate((d) => ({ ...d, steps: d.steps.map((s) => (s.id === step.id ? uniqueTcIds(tagApiCases({ ...s, apiUsed }), idsOutside(d.steps, s.id)) : s)) })),
     addCase: (c) => {
-      mapStep(step.id, (s) => ({ ...s, cases: [...s.cases, presetById(s.presetId)?.apiLabel === 'API URL' ? { ...c, tcId: sideTcId(c.tcId, apiSide(s.apiUsed)) } : c] }))
+      mutate((d) => ({
+        ...d,
+        steps: d.steps.map((s) => {
+          if (s.id !== step.id) return s
+          const named = presetById(s.presetId)?.apiLabel === 'API URL' ? { ...c, tcId: sideTcId(c.tcId, apiSide(s.apiUsed)) } : c
+          // A number already in the sheet gets the next free one.
+          const [unique] = uniqueTcIds({ ...s, cases: [named] }, d.steps.flatMap((x) => x.cases.map((y) => y.tcId))).cases
+          return { ...s, cases: [...s.cases, unique!] }
+        }),
+      }))
       openCase(c.id)
     },
     updateCase: (caseId, patch) => mapStep(step.id, (s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, ...patch } : c)) })),
@@ -255,7 +265,7 @@ export function Builder({ id }: { id: string }) {
     duplicate: () => mutate((d) => {
       const copy: Step = { ...structuredClone(step), id: uid(), cases: step.cases.map((c) => ({ ...c, id: uid(), evidence: [], status: '', actual: '' })) }
       const steps = [...d.steps]
-      steps.splice(index + 1, 0, copy)
+      steps.splice(index + 1, 0, uniqueTcIds(copy, d.steps.flatMap((s) => s.cases.map((c) => c.tcId))))
       return { ...d, steps }
     }),
     move: (delta) => moveStep(step.id, delta < 0 ? index - 1 : index + 2),

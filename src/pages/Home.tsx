@@ -8,7 +8,7 @@ import { ClientsView } from './ClientsView.tsx'
 import { UsersView } from './UsersView.tsx'
 import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
 import { cachedDocs, deleteDoc, getDoc, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
-import { duplicateGroups, identical, keeperOf } from '../lib/dupes.ts'
+import { duplicateGroups, identical, keeperOf, maybeIdentical } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { driveConfigured } from '../lib/drive.ts'
 // Loaded when used: it brings the Excel reader (ExcelJS), which the list does not need.
@@ -42,6 +42,20 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [dupes, setDupes] = useState<{ a: QaDoc; b: QaDoc }[]>([])
   const [resolving, setResolving] = useState<{ a: QaDoc; b: QaDoc } | null>(null)
   const [resolveBusy, setResolveBusy] = useState(false)
+  // Both copies with their screenshots (the list has only the text), loaded when Resolve is clicked.
+  const [opening, setOpening] = useState('')
+  const openResolve = async (a: QaDoc, b: QaDoc) => {
+    setOpening(a.id + b.id)
+    try {
+      const [fa, fb] = await Promise.all([getDoc(a.id), getDoc(b.id)])
+      if (!fa || !fb) { setToast('One of the copies is no longer there.'); setDupes((x) => x.filter((p) => p.b.id !== b.id)); return }
+      setResolving({ a: fa, b: fb })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setOpening('')
+    }
+  }
   const DISMISSED = 'qa:duplicates-kept'
   const pairKey = (x: QaDoc, y: QaDoc) => [x.id, y.id].sort().join('+')
   const scanDupes = async (list: QaDoc[]) => {
@@ -51,13 +65,16 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
     const pending: { a: QaDoc; b: QaDoc }[] = []
     let removed = 0
     for (const g of groups) {
-      const full = (await Promise.all(g.map((d) => getDoc(d.id).catch(() => undefined)))).filter((d): d is QaDoc => !!d)
-      if (full.length < 2) continue
-      const keep = keeperOf(full)
-      for (const d of full) {
-        if (d.id === keep.id) continue
-        if (identical(keep, d)) { await deleteDoc(d.id); removed++ }
-        else if (!kept.has(pairKey(keep, d))) pending.push({ a: keep, b: d })
+      const keep = keeperOf(g)
+      for (const d of g) {
+        if (d.id === keep.id || kept.has(pairKey(keep, d))) continue
+        // The list already has the text: copies that differ there are shown at once, without downloading
+        // screenshots. Only copies that look the same have their screenshots compared.
+        if (!maybeIdentical(keep, d)) { pending.push({ a: keep, b: d }); setDupes([...pending]); continue }
+        const [fa, fd] = await Promise.all([getDoc(keep.id), getDoc(d.id)].map((p) => p.catch(() => undefined)))
+        if (!fa || !fd) continue
+        if (identical(fa, fd)) { await deleteDoc(d.id); removed++ }
+        else { pending.push({ a: keep, b: d }); setDupes([...pending]) }
       }
     }
     setDupes(pending)
@@ -187,7 +204,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                 <div key={a.id + b.id} className="m-4 flex items-center gap-3 rounded-2xl bg-part-soft/70 p-4 text-sm">
                   <Copy size={20} className="shrink-0 text-part" />
                   <span className="flex-1"><b>{sheetFileName(a)}</b> is saved twice, and the two copies are different.</span>
-                  <Button variant="primary" onClick={() => setResolving({ a, b })}>Resolve</Button>
+                  <Button variant="primary" disabled={opening === a.id + b.id} onClick={() => void openResolve(a, b)}>{opening === a.id + b.id ? 'Loading both copies…' : 'Resolve'}</Button>
                 </div>
               ))}
               {localCount > 0 && (

@@ -4,10 +4,10 @@ import { AlertTriangle, ArrowRight, Sparkles } from 'lucide-react'
 import { go } from '../App.tsx'
 import { Button, Dialog, Field, inputCls, AutoText, OwnerSelect } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
-import { baseTcId, presetById, stepFromPreset, tagApiCases, useLibrary } from '../lib/library.ts'
+import { baseTcId, presetById, stepFromPreset, tagApiCases, uniqueTcIds, useLibrary } from '../lib/library.ts'
 import { loadClients } from '../lib/clients.ts'
 import { saveDoc } from '../lib/store.ts'
-import { sheetFileName, today, uid, type QaDoc } from '../lib/types.ts'
+import { sheetFileName, today, uid, type QaDoc, type Step } from '../lib/types.ts'
 import { dupKey } from '../lib/dupes.ts'
 
 /** Accepts a pasted file name too: "STCD_X_To_Y_Dev_11-12-2026.xlsx" → "X_To_Y_Dev" (+ its date). */
@@ -49,7 +49,7 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
           for (const c of s.cases) if (baseTcId(c.tcId) === 'TC_API_011') c.expected = `Correct report id (${det.reportId}) is configured in the API`
         }
         return tagApiCases(s)
-      })
+      }).reduce<Step[]>((done, s) => [...done, uniqueTcIds(s, done.flatMap((x) => x.cases.map((c) => c.tcId)))], []) // no number twice
       const now = new Date().toISOString()
       const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: name, flow, owner, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
       await saveDoc(doc)

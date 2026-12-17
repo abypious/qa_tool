@@ -527,6 +527,32 @@ export function tagApiCases(step: Step): Step {
   return changed ? { ...step, cases } : step
 }
 
+/**
+ * No test case ID twice in a sheet: cases of `step` whose ID is already used (by `taken`, the other
+ * steps, or earlier in this step) get the next free number of their family — TC_CL_API_003 used by the
+ * client token step → the get step's copy becomes TC_CL_API_011 (one past the highest TC_CL_API_ number).
+ * IDs without a number at the end are left as they are.
+ */
+export function uniqueTcIds(step: Step, taken: string[]): Step {
+  const used = taken.map((x) => x.trim().toUpperCase()).filter(Boolean)
+  let changed = false
+  const cases = step.cases.map((c) => {
+    const id = c.tcId.trim()
+    const m = /^(.*?_)(\d+)$/.exec(id)
+    if (!m || !used.includes(id.toUpperCase())) { if (id) used.push(id.toUpperCase()); return c }
+    const prefix = m[1]!
+    const nums = used.filter((x) => x.startsWith(prefix.toUpperCase())).map((x) => Number(/(\d+)$/.exec(x)?.[1] ?? 0))
+    const next = `${prefix}${String(Math.max(0, ...nums) + 1).padStart(Math.max(3, m[2]!.length), '0')}`
+    used.push(next.toUpperCase())
+    changed = true
+    return { ...c, tcId: next }
+  })
+  return changed ? { ...step, cases } : step
+}
+
+/** The test case IDs of every step but `stepId`. */
+export const idsOutside = (steps: Step[], stepId: string) => steps.filter((s) => s.id !== stepId).flatMap((s) => s.cases.map((c) => c.tcId))
+
 export function stepFromPreset(presetId: string, overrides: Partial<Pick<Step, 'apiUsed' | 'title'>> = {}): Step {
   const p = presetById(presetId)
   if (!p) throw new Error(`Unknown step type: ${presetId}`)

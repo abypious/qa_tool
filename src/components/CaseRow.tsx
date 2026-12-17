@@ -43,6 +43,8 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
   const [over, setOver] = useState(false)
   const [dropOver, setDropOver] = useState(false)
   const [menu, setMenu] = useState<null | 'main' | 'move'>(null)
+  // Opens upwards when there is no room below (last rows of the page).
+  const [menuUp, setMenuUp] = useState(false)
   useEffect(() => {
     if (!menu) return
     const close = () => setMenu(null)
@@ -104,9 +106,9 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
           ))}
         </div>
         <div className="relative">
-          <IconButton label="More" className="h-7 w-7" onClick={(e) => { e.stopPropagation(); setMenu(menu ? null : 'main') }}><MoreVertical size={16} /></IconButton>
+          <IconButton label="More" className="h-7 w-7" onClick={(e) => { e.stopPropagation(); setMenuUp(window.innerHeight - e.currentTarget.getBoundingClientRect().bottom < 340); setMenu(menu ? null : 'main') }}><MoreVertical size={16} /></IconButton>
           {menu && (
-            <div className="absolute top-8 right-0 z-30 max-h-80 w-60 overflow-auto rounded-lg bg-white py-1.5 text-sm shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]" onClick={(e) => e.stopPropagation()}>
+            <div className={cx('absolute right-0 z-30 max-h-80 w-60 overflow-auto rounded-lg bg-white py-1.5 text-sm shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]', menuUp ? 'bottom-8' : 'top-8')} onClick={(e) => e.stopPropagation()}>
               {menu === 'main' ? (
                 <>
                   <CaseMenuBtn icon={<Copy size={16} />} onClick={() => { moves.onCopy(); setMenu(null) }}>Copy test case</CaseMenuBtn>

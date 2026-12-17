@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { apiSide, available, baseTcId, GROUPS, nameTaken, PRESETS, presetById, sideTcId, stepFromPreset, tagApiCases, TEAM_START } from './library.ts'
+import { apiSide, available, baseTcId, GROUPS, nameTaken, PRESETS, presetById, sideTcId, stepFromPreset, tagApiCases, TEAM_START, uniqueTcIds } from './library.ts'
 import { detectInterface, presetsForFlow } from './detect.ts'
 import { guessPreset } from './importXlsx.ts'
 import { cleanEntry } from '../../server/library.ts'
@@ -85,5 +85,29 @@ describe('Bizom / client API test case IDs', () => {
     expect(stepFromPreset('bizom-token').cases[0]!.tcId).toBe('TC_BZ_API_001')
     const file = stepFromPreset('file-read')
     expect(tagApiCases({ ...file, apiUsed: 'https://api.bizom.in' }).cases.map((c) => c.tcId)).toEqual(file.cases.map((c) => c.tcId)) // only API steps
+  })
+})
+
+describe('test case numbers are not repeated in a sheet', () => {
+  it('gives a step the next free numbers where its IDs are taken', () => {
+    const url = 'https://erp.client.com/api'
+    const token = tagApiCases({ ...stepFromPreset('client-token'), apiUsed: url })
+    const get1 = tagApiCases({ ...stepFromPreset('source-api'), apiUsed: url })
+    const get2 = tagApiCases({ ...stepFromPreset('client-get'), apiUsed: url })
+    const steps = [token, get1, get2].reduce<ReturnType<typeof stepFromPreset>[]>((done, s) => [...done, uniqueTcIds(s, done.flatMap((x) => x.cases.map((c) => c.tcId)))], [])
+    const all = steps.flatMap((s) => s.cases.map((c) => c.tcId))
+    expect(new Set(all).size).toBe(all.length)
+    expect(steps[0]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_001', 'TC_CL_API_002'])
+    expect(steps[1]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006'])
+    expect(steps[2]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_007', 'TC_CL_API_008', 'TC_CL_API_009', 'TC_CL_API_010'])
+  })
+
+  it('leaves IDs that are free, other families and IDs without a number alone', () => {
+    const s = { ...stepFromPreset('file-read'), cases: [...stepFromPreset('file-read').cases.slice(0, 2), { ...stepFromPreset('file-read').cases[0]!, id: 'x', tcId: 'Custom check' }] }
+    expect(s.cases.map((c) => c.tcId)).toEqual(['TC_SFTP_003', 'TC_SFTP_001', 'Custom check'])
+    // TC_SFTP_001 is taken: one past the highest TC_SFTP_ number in use (003) → 004; the rest stay.
+    expect(uniqueTcIds(s, ['TC_API_003', 'TC_SFTP_001']).cases.map((c) => c.tcId)).toEqual(['TC_SFTP_003', 'TC_SFTP_004', 'Custom check'])
+    expect(uniqueTcIds(s, ['tc_sftp_003'])).not.toBe(s) // case does not matter
+    expect(uniqueTcIds(s, ['TC_API_003'])).toBe(s) // nothing taken: unchanged
   })
 })

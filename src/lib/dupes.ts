@@ -1,4 +1,5 @@
 import { uid, type Evidence, type QaDoc, type Step, type TestCase } from './types.ts'
+import { baseTcId } from './library.ts'
 
 /**
  * Finding the same QA sheet twice (uploaded twice, created twice) and resolving it:
@@ -38,23 +39,31 @@ const HEADER_FIELDS = ['client', 'interfaceName', 'flow', 'ticketNo'] as const
 type CaseField = (typeof CASE_FIELDS)[number]
 const norm = (s: string) => s.replace(/\r\n/g, '\n').trim()
 
-function imageKeys(d: QaDoc, c: TestCase): string[] {
+function imageKeys(d: QaDoc, c: TestCase, content = true): string[] {
   const byId = new Map(d.evidence.map((e) => [e.id, e]))
-  return c.evidence.map((id) => byId.get(id)).filter((e): e is Evidence => !!e).map((e) => (e.dataUrl ? hash(e.dataUrl) : `id:${e.id}`))
+  const imgs = c.evidence.map((id) => byId.get(id)).filter((e): e is Evidence => !!e)
+  if (!content) return imgs.map((e) => `${e.width}x${e.height}`) // without downloading the pictures: their sizes
+  return imgs.map((e) => (e.dataUrl ? hash(e.dataUrl) : `id:${e.id}`))
 }
 
 /** Everything that ends up in the shared sheet, without ids, dates or who owns it. */
-export function fingerprint(d: QaDoc): string {
+export function fingerprint(d: QaDoc, opts: { imageContent?: boolean } = {}): string {
+  const content = opts.imageContent ?? true
   return JSON.stringify({
     h: HEADER_FIELDS.map((k) => norm(d[k])),
     n: norm(d.ticketNotes),
     s: d.steps.filter((s) => s.cases.length).map((s) => ({
       t: norm(s.title), p: s.presetId, a: norm(s.apiUsed),
-      c: s.cases.map((c) => [...CASE_FIELDS.map((k) => norm(c[k])), imageKeys(d, c)]),
+      c: s.cases.map((c) => [...CASE_FIELDS.map((k) => norm(c[k])), imageKeys(d, c, content)]),
     })),
   })
 }
 export const identical = (a: QaDoc, b: QaDoc) => fingerprint(a) === fingerprint(b)
+/**
+ * Before any screenshot is downloaded: false means the two copies certainly differ (text, or number /
+ * size of screenshots); true means they may be identical, and only the pictures can tell.
+ */
+export const maybeIdentical = (a: QaDoc, b: QaDoc) => fingerprint(a, { imageContent: false }) === fingerprint(b, { imageContent: false })
 
 // ---------- differences ----------
 
@@ -88,7 +97,9 @@ function pairCases(a: TestCase[], b: TestCase[]): { pairs: [TestCase, TestCase][
   const pairs: [TestCase, TestCase][] = []
   const onlyA: TestCase[] = []
   for (const c of a) {
-    const i = free.findIndex((x) => norm(x.tcId) === norm(c.tcId) && norm(c.tcId) !== '')
+    // TC_API_003, TC_BZ_API_003 and TC_CL_API_003 are the same test case (named for whose API it calls).
+    const id = baseTcId(norm(c.tcId)).toUpperCase()
+    const i = free.findIndex((x) => id !== '' && baseTcId(norm(x.tcId)).toUpperCase() === id)
     if (i >= 0) pairs.push([c, free.splice(i, 1)[0]!]); else onlyA.push(c)
   }
   // Same place, different id (renumbered): still the same test case when the input matches.

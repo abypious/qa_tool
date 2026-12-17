@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { defaultChoices, diffDocs, duplicateGroups, identical, keeperOf, mergeDocs } from './dupes.ts'
+import { defaultChoices, diffDocs, duplicateGroups, identical, keeperOf, maybeIdentical, mergeDocs } from './dupes.ts'
 import { stepFromPreset } from './library.ts'
 import { ticketUrl, type QaDoc } from './types.ts'
 
@@ -53,4 +53,24 @@ it('links ticket numbers to Redmine', () => {
   expect(ticketUrl(' #86526 ')).toBe('https://greenpine.idc.tarento.com/issues/86526')
   expect(ticketUrl('')).toBeNull()
   expect(ticketUrl('ABC-1')).toBeNull()
+})
+
+it('pairs TC_API_003 with TC_BZ_API_003 / TC_CL_API_003 (one difference, not two cases)', () => {
+  const a = doc('a', '2026-12-01'), b = doc('b', '2026-12-02')
+  b.steps[0]!.cases[1]!.tcId = 'TC_API_002' // one copy from before the BZ / CL names
+  b.steps[0]!.cases[1]!.input += ' (edited)'
+  const items = diffDocs(a, b)
+  expect(items.map((i) => i.kind)).toEqual(['case'])
+  const merged = mergeDocs(a, b, items, { [items[0]!.key]: 'b' })
+  expect(merged.steps[0]!.cases.map((c) => c.tcId)).toEqual(['TC_BZ_API_001', 'TC_API_002'])
+})
+
+it('tells copies apart from the text alone, before downloading screenshots', () => {
+  const lazy = (d: QaDoc): QaDoc => ({ ...d, evidence: d.evidence.map((e) => ({ ...e, dataUrl: '' })) })
+  const a = doc('a', '1'), b = doc('b', '2')
+  expect(maybeIdentical(lazy(a), lazy(b))).toBe(true) // may be the same: the pictures decide
+  b.steps[1]!.cases[0]!.actual = 'other'
+  expect(maybeIdentical(lazy(a), lazy(b))).toBe(false)
+  const c = doc('c', '3'); c.evidence[0]!.width = 900
+  expect(maybeIdentical(lazy(a), lazy(c))).toBe(false) // a screenshot of another size
 })

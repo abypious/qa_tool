@@ -8,7 +8,7 @@ import { setTabLinks } from './drive.ts'
 import { stepFromPreset } from './library.ts'
 import { buildSheet } from './sheetModel.ts'
 import { shareEvidence, SHEET_REF_CELL } from './docOps.ts'
-import { applyLinks, guessPreset, importQaWorkbook, splitStepLabel, stripSheetRefs, toStatus } from './importXlsx.ts'
+import { applyLinks, guessPreset, importQaWorkbook, splitChecks, splitStepLabel, stripSheetRefs, toStatus } from './importXlsx.ts'
 import type { QaDoc } from './types.ts'
 
 // 1×1 PNG
@@ -240,4 +240,40 @@ it('pasting "see Sheet2" into ACTUAL OUTPUT shares that sheet\'s screenshots', (
   expect(model.rows.filter((r) => r.evidenceSheet === 'Sheet2').map((r) => r.caseId)).toEqual([file.cases[0]!.id, file.cases[2]!.id])
   expect(SHEET_REF_CELL.exec('Sheet3')?.[3]).toBe('Sheet3')
   expect(SHEET_REF_CELL.test('plain text')).toBe(false)
+})
+
+it('takes mapping and job-settings test cases typed under the last step into steps of their own', () => {
+  const row = (tcId: string, input = '') => ({ tcId, input, expected: '', step: '', actual: '', status: '', apiUsed: '', remarks: '', testType: '' })
+  const groups = [
+    { label: 'Get_API', apiUsed: 'https://x', rows: [row('TC_API_003')] },
+    { label: 'Post_API', apiUsed: 'https://y', rows: [row('TC_API_007'), row('TC_MAP_001'), row('TC_JOB_001'), row('', 'Mandatory job settings are added')] },
+    { label: 'Mapping', apiUsed: '', rows: [row('TC_MAP_002')] },
+  ]
+  splitChecks(groups)
+  expect(groups.map((g) => [g.label, (g as { preset?: string }).preset ?? '', g.rows.map((r) => r.tcId || '-').join(',')])).toEqual([
+    ['Get_API', '', 'TC_API_003'],
+    ['Post_API', '', 'TC_API_007'],
+    ['', 'mapping', 'TC_MAP_001'],
+    ['', 'job', 'TC_JOB_001,-'],
+    ['Mapping', '', 'TC_MAP_002'],
+  ])
+  expect(groups[1]!.apiUsed).toBe('https://y') // API USED stays with its step
+})
+
+it('uploads a sheet whose mapping and job rows are inside the last step as separate steps', async () => {
+  const doc = sampleDoc()
+  // Like the uploaded sheets: no check steps of their own, the check rows typed under the last real step.
+  doc.steps = doc.steps.filter((s) => s.cases.length && !['mapping', 'job', 'subloop', 'requirement'].includes(s.presetId))
+  const last = doc.steps.at(-1)!
+  last.cases.push(
+    { id: 'm1', tcId: 'TC_MAP_001', input: '', expected: 'Mapping is done correctly', actual: '', status: 'Passed', remarks: '', testType: 'Validation', evidence: [] },
+    { id: 'j1', tcId: 'TC_JOB_001', input: 'Mandatory job settings are added', expected: '', actual: '', status: 'Passed', remarks: '', testType: 'Validation', evidence: [] },
+  )
+  const imp = await importQaWorkbook(await (await buildWorkbook(doc)).arrayBuffer(), 'STCD_X_Dev_01-01-2026.xlsx')
+  const tail = imp.steps.slice(-3)
+  expect(tail.map((s) => [s.presetId, s.cases.map((c) => c.tcId)])).toEqual([
+    [tail[0]!.presetId, last.cases.slice(0, -2).map((c) => c.tcId)],
+    ['mapping', ['TC_MAP_001']],
+    ['job', ['TC_JOB_001']],
+  ])
 })

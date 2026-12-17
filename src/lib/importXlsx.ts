@@ -92,6 +92,45 @@ export function splitStepLabel(label: string): string {
 }
 
 /** Which library step this most likely is, from its label, test cases and API USED. */
+/**
+ * Which check a test case belongs to, when it is one: mapping, job settings or subloop. Known by its
+ * TC ID (TC_MAP_…, TC_JOB_…, TC_SUB_…), or for a case without such an ID, by what it says.
+ */
+export function checkOf(row: Pick<Row, 'tcId' | 'input' | 'expected'>): 'mapping' | 'job' | 'subloop' | undefined {
+  const id = row.tcId.trim().toUpperCase()
+  if (/^TC_MAP_/.test(id)) return 'mapping'
+  if (/^TC_JOB_/.test(id)) return 'job'
+  if (/^TC_SUB_/.test(id)) return 'subloop'
+  if (/^TC_[A-Z]+_/.test(id)) return undefined // another family (API, SFTP, DB…): stays in its step
+  const text = `${row.input} ${row.expected}`.toLowerCase()
+  if (/\bmapping is (done|correct)|\bfield mapping\b/.test(text)) return 'mapping'
+  if (/\bjob setting|\bjob is scheduled|\bscheduler\b/.test(text)) return 'job'
+  return undefined
+}
+
+/**
+ * Mapping and job-settings test cases are often typed under the last step in the sheets (inside its
+ * merged STEP NO cell). They become steps of their own, right after the step they were under.
+ */
+export function splitChecks<G extends { label: string; apiUsed: string; rows: Pick<Row, 'tcId' | 'input' | 'expected'>[]; preset?: string }>(groups: G[]): void {
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i]!
+    const own = /sub\s*-?loop|mapping|\bjob\b|schedul/i.test(g.label) // already a check step: leave it
+    if (own || g.preset) continue
+    const kinds = g.rows.map(checkOf)
+    if (kinds.every((k) => k && k === kinds[0])) { g.preset = kinds[0]; continue } // the whole step is that check
+    if (!kinds.some(Boolean)) continue
+    const extra: G[] = []
+    for (const kind of ['mapping', 'subloop', 'job'] as const) {
+      const rows = g.rows.filter((_, j) => kinds[j] === kind)
+      if (rows.length) extra.push({ ...g, label: '', apiUsed: '', rows, preset: kind })
+    }
+    g.rows = g.rows.filter((_, j) => !kinds[j]) as G['rows']
+    groups.splice(i + 1, 0, ...extra)
+    i += extra.length
+  }
+}
+
 export function guessPreset(title: string, cases: Pick<Row, 'tcId' | 'input' | 'expected'>[], apiUsed: string, flow = ''): string {
   const label = title.toLowerCase()
   const text = cases.map((c) => `${c.tcId} ${c.input} ${c.expected}`).join(' ').toLowerCase()
@@ -242,7 +281,7 @@ export async function importQaWorkbook(data: ArrayBuffer, fileName = ''): Promis
 
   // Test case rows grouped into steps.
   const get = (r: number, k: keyof Row) => (cols[k] ? cellText(ws.getCell(r, cols[k]!).value) : '')
-  interface Group { label: string; apiUsed: string; rows: Row[] }
+  interface Group { label: string; apiUsed: string; rows: Row[]; preset?: string }
   const groups: Group[] = []
   let lastKey = ''
   const used = new Set<string>()
@@ -262,6 +301,7 @@ export async function importQaWorkbook(data: ArrayBuffer, fileName = ''): Promis
     g.rows.push(row)
   }
   if (!groups.length) throw new Error('The test case table is empty.')
+  splitChecks(groups)
 
   const fromName = fileName.replace(/\.xlsx?$/i, '').replace(/^STCD_/i, '').replace(/\(\d+\)$/, '').replace(/_\d{2}-\d{2}-\d{4}$/, '')
   const interfaceName = header['interface'] || fromName
@@ -296,7 +336,7 @@ export async function importQaWorkbook(data: ArrayBuffer, fileName = ''): Promis
 
   const baseSteps: Step[] = groups.map((g) => {
     const title = splitStepLabel(g.label)
-    const presetId = available(guessPreset(title, g.rows, g.apiUsed, flow))
+    const presetId = available(g.preset ?? guessPreset(title, g.rows, g.apiUsed, flow))
     const apiLabel = presetById(presetId)?.apiLabel ?? ''
     const cases: TestCase[] = g.rows.map((row) => {
       const ev: string[] = []
