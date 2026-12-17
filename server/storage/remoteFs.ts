@@ -123,8 +123,33 @@ export class SftpFs implements RemoteFs {
     })
   }
 
-  async mkdirp(dir: string) {
-    await this.#run(`mkdir ${dir}`, (c) => c.mkdir(dir, true))
+  /**
+   * Creates a folder and its parents. Saves that need the same folder at once (a new sheet's screenshots
+   * upload together) share one request; if another copy of the API is creating it at the same moment, the
+   * server answers "permission denied" until it is done, so that is retried briefly.
+   */
+  mkdirp(dir: string): Promise<void> {
+    let p = this.#mkdirs.get(dir)
+    if (!p) {
+      p = this.#mkdirOnce(dir).finally(() => this.#mkdirs.delete(dir))
+      this.#mkdirs.set(dir, p)
+    }
+    return p
+  }
+
+  #mkdirs = new Map<string, Promise<void>>()
+
+  async #mkdirOnce(dir: string) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.#run(`mkdir ${dir}`, (c) => c.mkdir(dir, true))
+        return
+      } catch (err) {
+        if ((await this.exists(dir).catch(() => false)) === 'dir') return
+        if (attempt >= 4 || !(err instanceof StorageError) || err.code !== 'IO') throw err
+        await sleep(150 * (attempt + 1))
+      }
+    }
   }
 
   read(path: string) {
