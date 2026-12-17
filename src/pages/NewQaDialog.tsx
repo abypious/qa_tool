@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowRight, Sparkles } from 'lucide-react'
 import { go } from '../App.tsx'
 import { Button, Dialog, Field, inputCls, AutoText, OwnerSelect } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
-import { presetById, stepFromPreset, useLibrary } from '../lib/library.ts'
+import { baseTcId, presetById, stepFromPreset, tagApiCases, useLibrary } from '../lib/library.ts'
 import { loadClients } from '../lib/clients.ts'
 import { saveDoc } from '../lib/store.ts'
 import { sheetFileName, today, uid, type QaDoc } from '../lib/types.ts'
@@ -42,15 +42,13 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
     setBusy(true)
     setError(undefined)
     try {
-      const prod = det.env.toLowerCase() === 'prod'
       const steps = presets.map((id) => {
         const s = stepFromPreset(id)
-        if (id === 'bizom-token' && prod) s.apiUsed = 'https://api.bizom.in/oauth/directLogin/xml'
         if (det.reportId) {
           s.apiUsed = s.apiUsed.replace('<REPORT_ID>', det.reportId)
-          for (const c of s.cases) if (c.tcId === 'TC_API_011') c.expected = `Correct report id (${det.reportId}) is configured in the API`
+          for (const c of s.cases) if (baseTcId(c.tcId) === 'TC_API_011') c.expected = `Correct report id (${det.reportId}) is configured in the API`
         }
-        return s
+        return tagApiCases(s)
       })
       const now = new Date().toISOString()
       const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: name, flow, owner, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
@@ -101,7 +99,7 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
               <div className="flex items-start gap-2 text-sm">
                 <Sparkles size={18} className="mt-0.5 shrink-0 text-primary" />
                 <div>
-                  <b>{det.flow}</b> · {describe(det)}{det.env && <> · <b>{det.env}</b></>}
+                  <b>{det.flow}</b> · {describe(det)}
                 </div>
               </div>
             ) : null}

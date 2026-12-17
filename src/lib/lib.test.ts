@@ -115,7 +115,7 @@ it('masks labelled password lines', () => {
 it('prefills Bizom invalid-login response on the token step', async () => {
   const { stepFromPreset, BIZOM_INVALID_LOGIN } = await import('./library.ts')
   const s = stepFromPreset('bizom-token')
-  expect(s.cases[1]!.tcId).toBe('TC_API_002')
+  expect(s.cases[1]!.tcId).toBe('TC_BZ_API_002')
   expect(s.cases[1]!.actual).toBe(BIZOM_INVALID_LOGIN)
   expect(s.cases[0]!.actual).toBe('')
   expect(s.cases.map((c) => c.status)).toEqual(['Passed', 'Passed'])

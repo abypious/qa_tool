@@ -7,6 +7,7 @@ import { buildWorkbook, colAWidth, sheetLinks } from './exportXlsx.ts'
 import { setTabLinks } from './drive.ts'
 import { stepFromPreset } from './library.ts'
 import { buildSheet } from './sheetModel.ts'
+import { shareEvidence, SHEET_REF_CELL } from './docOps.ts'
 import { applyLinks, guessPreset, importQaWorkbook, splitStepLabel, stripSheetRefs, toStatus } from './importXlsx.ts'
 import type { QaDoc } from './types.ts'
 
@@ -57,7 +58,7 @@ it('writes an .xlsx with merges, dropdowns, masking and an evidence sheet', asyn
   expect(ws.getCell('A1').value).toBe('Client')
   expect(ws.getCell('B4').value).toBe(86326) // plain ticket number; the Redmine link is only in the tool
   expect(ws.getCell('A5').value).toBe('TEST CASES')
-  expect(ws.getCell('B7').value).toBe('TC_API_001')
+  expect(ws.getCell('B7').value).toBe('TC_BZ_API_001')
   expect(ws.getCell('F7').value).toBe('Passed')
   expect(ws.getCell('F7').dataValidation?.formulae?.[0]).toContain('Partially passed')
   expect(ws.getCell('F30').dataValidation?.formulae?.[0]).toContain('Passed')
@@ -154,7 +155,8 @@ it('turns links to Google Sheet tabs (…/edit?gid=…) into the screenshots of 
 it('describes the links between tabs, with only the tab name as the link', () => {
   const doc = sampleDoc()
   const file = doc.steps.find((s) => s.presetId === 'file-write')!
-  file.cases[1]!.evidence = ['ev1']
+  doc.evidence.push({ id: 'ev2', name: 'other.png', dataUrl: doc.evidence[0]!.dataUrl, width: 1, height: 1 })
+  file.cases[1]!.evidence = ['ev2']
   file.cases[1]!.actual = 'Connection refused'
   const links = sheetLinks(doc)
   const main = links.filter((l) => l.sheet === 'Sheet1')
@@ -214,4 +216,28 @@ it('uploads to Google without links between tabs, and column A fits its labels',
   expect(ws.getColumn(1).width).toBeGreaterThanOrEqual(22)
   expect(colAWidth({ header: [['Interface Name', '']], rows: [{ stepLabel: 'Bizom_Report_S3_Read' }] })).toBeGreaterThanOrEqual(24)
   expect(colAWidth({ header: [], rows: [{ stepLabel: 'x'.repeat(80) }] })).toBe(40)
+})
+
+it('gives test cases with the same screenshots one shared evidence sheet', () => {
+  const doc = sampleDoc()
+  const file = doc.steps.find((s) => s.presetId === 'file-write')!
+  file.cases[1]!.evidence = ['ev1'] // the same screenshot is evidence for a second test case
+  const m = buildSheet(doc)
+  expect(m.evidence).toHaveLength(1)
+  expect(m.evidence[0]!.caseIds).toEqual([file.cases[0]!.id, file.cases[1]!.id])
+  expect(m.evidence[0]!.title.startsWith(`${file.cases[0]!.tcId}, ${file.cases[1]!.tcId} — `)).toBe(true)
+  expect(m.rows.filter((r) => r.evidenceSheet === 'Sheet2')).toHaveLength(2)
+})
+
+it('pasting "see Sheet2" into ACTUAL OUTPUT shares that sheet\'s screenshots', () => {
+  const doc = sampleDoc()
+  const file = doc.steps.find((s) => s.presetId === 'file-write')!
+  const ref = buildSheet(doc).rows.find((r) => r.caseId === file.cases[0]!.id)!.actual
+  const m = SHEET_REF_CELL.exec(ref)!
+  const shared = shareEvidence(doc, file.cases[2]!.id, buildSheet(doc).evidence[0]!.images.map((x) => x.id), (m[1] ?? '').trim())
+  const model = buildSheet(shared)
+  expect(model.evidence).toHaveLength(1)
+  expect(model.rows.filter((r) => r.evidenceSheet === 'Sheet2').map((r) => r.caseId)).toEqual([file.cases[0]!.id, file.cases[2]!.id])
+  expect(SHEET_REF_CELL.exec('Sheet3')?.[3]).toBe('Sheet3')
+  expect(SHEET_REF_CELL.test('plain text')).toBe(false)
 })

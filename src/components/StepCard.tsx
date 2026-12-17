@@ -6,7 +6,8 @@ import { DND_STEP } from './LibraryPanel.tsx'
 import { copyKey, DND_CASE } from './CaseRow.tsx'
 import { AutoText, cx, IconButton } from './ui.tsx'
 import { normalizeApiUsed } from '../lib/clean.ts'
-import { blankCase, caseFrom, nextTcId, presetById } from '../lib/library.ts'
+import { apiSide, baseTcId, blankCase, caseFrom, nextTcId, presetById, sideTcId } from '../lib/library.ts'
+import { STAGE, stageOf } from '../lib/stage.ts'
 import type { Evidence, Step, TestCase } from '../lib/types.ts'
 
 export interface StepActions {
@@ -29,16 +30,22 @@ export interface StepActions {
   move: (delta: -1 | 1) => void
 }
 
-export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, expanded, onToggleCase, onViewImage, onDragState, actions, steps, copied }: {
+export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, imageUses, expanded, activeCase, onActivateCase, onToggleCase, onViewImage, onLinkImage, onDragState, actions, steps, copied }: {
   step: Step
   number: number | null
   isFirst: boolean
   isLast: boolean
   allTcIds: string[]
   evidence: Map<string, Evidence>
+  /** How many test cases use each screenshot. */
+  imageUses: Map<string, number>
   expanded: Set<string>
+  /** The open test case that a pasted screenshot goes to. */
+  activeCase: string | null
+  onActivateCase: (id: string) => void
   onToggleCase: (id: string) => void
   onViewImage: (e: Evidence) => void
+  onLinkImage: (e: Evidence) => void
   onDragState: (dragging: boolean) => void
   actions: StepActions
   /** All steps, for "Move to step". */
@@ -65,8 +72,13 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
     return () => window.removeEventListener('mousedown', close)
   }, [menu, addMenu])
 
+  const stage = STAGE[stageOf(step.presetId)]
   const done = step.cases.filter((c) => c.status).length
-  const extras = (preset?.extras ?? []).filter((x) => !step.cases.some((c) => c.tcId === x.tcId))
+  // Extra test cases not in the step yet; API ones named for whose API the URL calls (TC_BZ_API_… / TC_CL_API_…).
+  const side = preset?.apiLabel === 'API URL' ? apiSide(step.apiUsed) : undefined
+  const extras = (preset?.extras ?? [])
+    .filter((x) => !step.cases.some((c) => baseTcId(c.tcId) === baseTcId(x.tcId)))
+    .map((x) => ({ ...x, tcId: sideTcId(x.tcId, side) }))
   const familyPrefix = step.presetId === 'requirement' ? 'TC_REQ_' : step.presetId === 'mapping' ? 'TC_MAP_' : step.presetId === 'job' ? 'TC_JOB_' : step.presetId === 'subloop' ? 'TC_SUB_' : ''
 
   return (
@@ -74,9 +86,11 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
       draggable={draggable}
       onDragStart={(e) => { if (e.target !== e.currentTarget) return; e.dataTransfer.setData(DND_STEP, step.id); e.dataTransfer.effectAllowed = 'move'; onDragState(true) }}
       onDragEnd={() => { setDraggable(false); onDragState(false) }}
-      className="rounded-2xl border border-line bg-surface"
+      className="overflow-hidden rounded-2xl border border-line border-l-4 bg-surface"
+      style={{ borderLeftColor: stage.edge }}
     >
-      <header className="flex items-center gap-2 py-2 pr-2 pl-1">
+      {/* Tinted by what the step does: token, get, post, SFTP file, database or check. */}
+      <header className="flex items-center gap-2 py-2 pr-2 pl-1" style={{ background: stage.soft }}>
         <span
           onMouseDown={() => setDraggable(true)}
           onMouseUp={() => setDraggable(false)}
@@ -86,14 +100,14 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
           <GripVertical size={16} />
         </span>
         <PresetIcon id={step.presetId} size="sm" />
-        <span className={cx('rounded-md px-1.5 py-0.5 text-xs font-medium', number ? 'bg-primary-soft text-[#001d35]' : 'bg-pill text-muted')}>
-          {number ? `Step ${number}` : 'Check'}
+        <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-xs font-medium" style={{ color: stage.strong }}>
+          {number ? `Step ${number} · ${stage.label}` : stage.label}
         </span>
         <input
           value={step.title}
           onChange={(e) => actions.rename(e.target.value)}
           aria-label="Step label"
-          className="w-40 rounded-md border border-transparent px-1.5 py-1 text-[15px] font-medium hover:border-line focus:border-primary focus:outline-none"
+          className="w-40 rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[15px] font-medium hover:border-line hover:bg-white focus:border-primary focus:bg-white focus:outline-none"
         />
         <span className="hidden truncate text-xs text-faint lg:inline">{preset?.name}</span>
         <span className="ml-auto text-xs text-muted">{done}/{step.cases.length} done</span>
@@ -143,8 +157,12 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, ex
             key={c.id}
             c={c}
             images={c.evidence.map((id) => evidence.get(id)).filter((e): e is Evidence => !!e)}
+            uses={imageUses}
             expanded={expanded.has(c.id)}
+            active={activeCase === c.id}
+            onActivate={() => onActivateCase(c.id)}
             onToggle={() => onToggleCase(c.id)}
+            onLinkImage={onLinkImage}
             onChange={(p) => actions.updateCase(c.id, p)}
             onRemove={() => actions.removeCase(c.id)}
             onAddImages={(f) => actions.addImages(c.id, f)}

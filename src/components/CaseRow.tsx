@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
-import { ChevronRight, Copy, CopyPlus, EyeOff, GripVertical, ImagePlus, Image as ImageIcon, MoreVertical, MoveRight, ShieldAlert, Trash2, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronRight, Copy, CopyPlus, EyeOff, GripVertical, ImagePlus, Image as ImageIcon, Link2, MoreVertical, MoveRight, ShieldAlert, Trash2, X } from 'lucide-react'
 import { AutoText, cx, Field, IconButton, STATUS_STYLE } from './ui.tsx'
 import { imagesFrom } from '../lib/images.ts'
 import { hasSecrets, maskSecrets } from '../lib/mask.ts'
@@ -21,11 +21,17 @@ export interface CaseMoves {
   onMoveTo: (stepId: string) => void
 }
 
-export function CaseRow({ c, images, expanded, onToggle, onChange, onRemove, onAddImages, onRemoveImage, onMaskImage, onViewImage, moves }: {
+export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggle, onChange, onRemove, onAddImages, onRemoveImage, onMaskImage, onViewImage, onLinkImage, moves }: {
   c: TestCase
   images: Evidence[]
+  /** How many test cases use each screenshot. */
+  uses: Map<string, number>
   expanded: boolean
+  /** Ctrl+V with a screenshot goes to this test case (Builder listens to the whole page). */
+  active: boolean
+  onActivate: () => void
   onToggle: () => void
+  onLinkImage: (e: Evidence) => void
   onChange: (patch: Partial<TestCase>) => void
   onRemove: () => void
   onAddImages: (files: File[]) => void
@@ -46,19 +52,13 @@ export function CaseRow({ c, images, expanded, onToggle, onChange, onRemove, onA
   const fileRef = useRef<HTMLInputElement>(null)
   const summary = (c.input || c.expected).split('\n').find((l) => l.trim()) ?? ''
 
-  const onPaste = (e: ClipboardEvent) => {
-    const files = imagesFrom(e.clipboardData)
-    if (files.length) {
-      e.preventDefault()
-      onAddImages(files)
-    }
-  }
-
   return (
     <div
       id={`case-${c.id}`}
       className={cx('border-t border-line first:border-t-0', expanded && 'bg-[#fafbfd]', dropOver && 'shadow-[inset_0_2px_0_var(--color-primary)]')}
-      onPaste={onPaste}
+      // Clicking or typing in an open test case makes it the one screenshots are pasted into.
+      onPointerDown={() => { if (expanded && !active) onActivate() }}
+      onFocus={() => { if (expanded && !active) onActivate() }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes(DND_CASE)) { e.preventDefault(); e.dataTransfer.dropEffect = copyKey(e) ? 'copy' : 'move'; setDropOver(true) } }}
       onDragLeave={() => setDropOver(false)}
       onDrop={(e) => {
@@ -165,7 +165,15 @@ export function CaseRow({ c, images, expanded, onToggle, onChange, onRemove, onA
               {images.map((img) => (
                 <div key={img.id} className="group relative h-32 w-48 overflow-hidden rounded-lg border border-line bg-white">
                   <button onClick={() => onViewImage(img)} className="h-full w-full"><img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover object-top" /></button>
-                  <button onClick={() => onMaskImage(img)} aria-label="Hide secrets in screenshot" title="Hide secrets" className="absolute top-1 left-1 hidden h-6 items-center gap-1 rounded-full bg-black/60 px-2 text-[11px] text-white group-hover:flex"><EyeOff size={12} /> Hide</button>
+                  <span className="absolute top-1 left-1 hidden gap-1 group-hover:flex">
+                    <button onClick={() => onMaskImage(img)} aria-label="Hide secrets in screenshot" title="Hide secrets" className="flex h-6 items-center gap-1 rounded-full bg-black/60 px-2 text-[11px] text-white"><EyeOff size={12} /> Hide</button>
+                    <button onClick={() => onLinkImage(img)} aria-label="Use for other test cases" title="Use this screenshot for other test cases too" className="flex h-6 items-center gap-1 rounded-full bg-black/60 px-2 text-[11px] text-white"><Link2 size={12} /> Link</button>
+                  </span>
+                  {(uses.get(img.id) ?? 0) > 1 && (
+                    <button onClick={() => onLinkImage(img)} title="This screenshot is evidence for more test cases — click to see which" className="absolute bottom-1 left-1 flex h-5 items-center gap-1 rounded-full bg-primary px-1.5 text-[10px] font-medium text-white">
+                      <Link2 size={11} /> {uses.get(img.id)} test cases
+                    </button>
+                  )}
                   <button onClick={() => onRemoveImage(img.id)} aria-label="Remove screenshot" className="absolute top-1 right-1 hidden h-6 w-6 place-items-center rounded-full bg-black/60 text-white group-hover:grid"><X size={14} /></button>
                 </div>
               ))}
@@ -179,7 +187,7 @@ export function CaseRow({ c, images, expanded, onToggle, onChange, onRemove, onA
                 className={cx('flex h-32 w-56 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed text-center text-xs text-muted focus:border-primary focus:outline-none', over ? 'border-primary bg-primary-soft/40' : 'border-line hover:bg-hover')}
               >
                 <ImagePlus size={20} className="text-primary" />
-                <span><b>Ctrl+V</b> to paste a screenshot<br />or drop / click to choose<br /><span className="text-faint">secrets are hidden before attaching</span></span>
+                <span><b>Ctrl+V</b> to paste a screenshot{active ? ' here' : ''}<br />or drop / click to choose<br /><span className="text-faint">secrets are hidden before attaching</span></span>
               </div>
               <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { onAddImages([...(e.target.files ?? [])]); e.target.value = '' }} />
             </div>

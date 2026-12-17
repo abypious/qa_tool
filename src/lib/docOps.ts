@@ -136,3 +136,17 @@ export function parseTsv(t: string): string[][] {
   if (rows.length > 1 && rows[rows.length - 1]!.every((x) => !x)) rows.pop()
   return rows
 }
+
+/** "Sheet3" or "some text (see Sheet3)": an ACTUAL OUTPUT cell pointing at a screenshot sheet. */
+export const SHEET_REF_CELL = /^(?:([\s\S]*?)\s*\(see (Sheet\d+)\)|(Sheet\d+))\s*$/i
+
+/**
+ * Gives test case `caseId` exactly the screenshots of `sheet` (shared, not copied), with `text` as its
+ * actual output: in the export both rows then link to the same evidence sheet.
+ */
+export function shareEvidence(d: QaDoc, caseId: string, imageIds: string[], text: string): QaDoc {
+  return dropUnusedEvidence({
+    ...d,
+    steps: d.steps.map((s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, actual: text, evidence: [...imageIds] } : c)) })),
+  })
+}

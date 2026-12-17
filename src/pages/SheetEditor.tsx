@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { Button, cx, IconButton, Toast } from '../components/ui.tsx'
 import { FLOWS } from '../lib/detect.ts'
-import { copyCase, copyImage, findCase, parseTsv, insertBlankCase, moveCase, moveImage, removeCase, removeImage, shiftCase } from '../lib/docOps.ts'
+import { copyCase, copyImage, findCase, parseTsv, insertBlankCase, moveCase, moveImage, removeCase, removeImage, shareEvidence, SHEET_REF_CELL, shiftCase } from '../lib/docOps.ts'
 import { buildSheet, COLUMNS, STATUS_COLORS } from '../lib/sheetModel.ts'
 import { STATUSES, TEST_TYPES, sheetFileName, type QaDoc, type Status, type TestCase, type TestType } from '../lib/types.ts'
 
@@ -66,7 +66,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
   const startOf = useMemo(() => rows.map((r, i) => { let s = i; while (s > 0 && rows[s - 1]!.stepId === r.stepId) s--; return s }), [rows])
 
   const [tab, setTab] = useState<string>('main') // 'main' = Sheet1, otherwise the case id of a screenshot sheet
-  const sheet = tab === 'main' ? undefined : model.evidence.find((e) => e.caseId === tab)
+  const sheet = tab === 'main' ? undefined : model.evidence.find((e) => e.caseIds.includes(tab))
   useEffect(() => { if (tab !== 'main' && !sheet) setTab('main') }, [tab, sheet])
 
   const [sel, setSel] = useState<Sel | null>(rows[0] ? { kind: 'cell', caseId: rows[0].caseId, c: 1 } : null)
@@ -112,6 +112,15 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
   const focusGrid = () => requestAnimationFrame(() => gridRef.current?.focus({ preventScroll: true }))
   const selRow = sel?.kind === 'cell' ? rowOf.get(sel.caseId) : undefined
 
+  // What Ctrl+C copies: ACTUAL OUTPUT with screenshots as it shows ("Sheet3" / "text (see Sheet3)"), so
+  // pasting it on another row shares the screenshots; everything else its plain value.
+  const copyText = (s: Sel): string => {
+    if (s.kind === 'cell' && COLS[s.c] === 'actual') {
+      const r = rows.find((x) => x.caseId === s.caseId)
+      if (r?.evidenceSheet) return r.actual
+    }
+    return rawOf(doc, s)
+  }
   const rawOf = useCallback((d: QaDoc, s: Sel): string => {
     if (s.kind === 'head') return String(d[HEAD[s.i]![1]] ?? '')
     const f = findCase(d, s.caseId)
@@ -134,6 +143,14 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
     if (col === 'step' || col === 'apiUsed') {
       const key = col === 'step' ? 'title' : 'apiUsed'
       return { ...d, steps: d.steps.map((st) => (st.id === f.step.id ? { ...st, [key]: v } : st)) }
+    }
+    // "Sheet3" / "text (see Sheet3)" pasted or typed into ACTUAL OUTPUT: this test case gets that sheet's
+    // screenshots too (the same ones, so both rows link to one evidence sheet).
+    if (col === 'actual') {
+      const m = SHEET_REF_CELL.exec(v.trim())
+      const name = m ? (m[2] ?? m[3])! : ''
+      const sheet = name ? buildSheet(d).evidence.find((e) => e.name.toLowerCase() === name.toLowerCase()) : undefined
+      if (sheet) return shareEvidence(d, s.caseId, sheet.images.map((x) => x.id), (m![1] ?? '').trim())
     }
     const patch: Partial<TestCase> = col === 'status' ? { status: toStatus(v) } : col === 'testType' ? { testType: toTestType(v, f.c.testType) } : { [col]: v }
     return { ...d, steps: d.steps.map((st) => (st.id === f.step.id ? { ...st, cases: st.cases.map((c) => (c.id === s.caseId ? { ...c, ...patch } : c)) } : st)) }
@@ -260,7 +277,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
     if (tab !== 'main' && tab !== toCase) setTab(toCase)
   }
   const imageTargets = (id: string, from: string) => rows.filter((r) => r.caseId !== from).map((r) => {
-    const name = model.evidence.find((e) => e.caseId === r.caseId)?.name
+    const name = model.evidence.find((e) => e.caseIds.includes(r.caseId))?.name
     return { label: `${r.tcId || '(no id)'} ${name ? `· ${name}` : '· new sheet'}`, onClick: () => { change((d) => moveImage(d, id, from, r.caseId, null)); setToast(`Moved to ${r.tcId}`) } }
   })
   const imageMenu = (id: string, caseId: string, x: number, y: number) => {
@@ -322,8 +339,9 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
       }
       if (!sel) return
       e.preventDefault()
-      e.clipboardData?.setData('text/plain', rawOf(doc, sel))
+      e.clipboardData?.setData('text/plain', cut ? rawOf(doc, sel) : copyText(sel))
       clip.current = null
+      if (!cut && sel.kind === 'cell' && COLS[sel.c] === 'actual' && SHEET_REF_CELL.test(copyText(sel))) setToast('Copied — paste it into another ACTUAL OUTPUT cell to use the same screenshots there')
       if (cut) setCell(sel, '')
     }
     const copy = (e: ClipboardEvent) => onCopy(e, false)
@@ -356,7 +374,14 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
       if (cl?.kind === 'case' && !text && sel.kind === 'cell') return pasteCase(sel.caseId)
       if (!text) return
       const block = parseTsv(text)
-      if (sel.kind === 'head' || (block.length === 1 && block[0]!.length === 1)) { setCell(sel, block.length === 1 && block[0]!.length === 1 ? block[0]![0]! : text); return }
+      if (sel.kind === 'head' || (block.length === 1 && block[0]!.length === 1)) {
+        const v = block.length === 1 && block[0]!.length === 1 ? block[0]![0]! : text
+        setCell(sel, v)
+        const m = sel.kind === 'cell' && COLS[sel.c] === 'actual' ? SHEET_REF_CELL.exec(v.trim()) : null
+        const name = m ? (m[2] ?? m[3])! : ''
+        if (name && model.evidence.some((x) => x.name.toLowerCase() === name.toLowerCase())) setToast(`This test case now uses the same screenshots as ${name}`)
+        return
+      }
       // A block of cells: fill right and down from the selected cell.
       const r0 = rowOf.get(sel.caseId) ?? 0
       change((d) => block.reduce((acc, line, i) => {
@@ -494,7 +519,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
           x: e.clientX, y: e.clientY,
           items: [
             { label: 'Cut', icon: <Scissors size={16} />, keys: 'Ctrl+X', onClick: () => { void navigator.clipboard.writeText(rawOf(doc, s)).catch(() => undefined); setCell(s, '') } },
-            { label: 'Copy', icon: <Copy size={16} />, keys: 'Ctrl+C', onClick: () => { void navigator.clipboard.writeText(rawOf(doc, s)).catch(() => undefined); setToast('Copied') } },
+            { label: 'Copy', icon: <Copy size={16} />, keys: 'Ctrl+C', onClick: () => { void navigator.clipboard.writeText(copyText(s)).catch(() => undefined); setToast(s.kind === 'cell' && COLS[s.c] === 'actual' && SHEET_REF_CELL.test(copyText(s)) ? 'Copied — paste it into another ACTUAL OUTPUT cell to use the same screenshots there' : 'Copied') } },
             { label: 'Paste', icon: <ClipboardPaste size={16} />, keys: 'Ctrl+V', onClick: () => void navigator.clipboard.readText().then((t) => setCell(s, t), () => setToast('Use Ctrl+V to paste')) },
             { label: 'Clear cell', icon: <Eraser size={16} />, keys: 'Del', onClick: () => setCell(s, '') },
             '-',
@@ -623,7 +648,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
                       {r.evidenceSheet && (
                         <button
                           onMouseDown={(e) => e.stopPropagation()}
-                          onClick={() => setTab(r.caseId)}
+                          onClick={() => setTab(model.evidence.find((e) => e.name === r.evidenceSheet)?.caseId ?? r.caseId)}
                           className="mt-0.5 rounded bg-[#e8f0fe] px-1.5 py-0.5 text-[11px] text-[#1155cc] underline hover:bg-[#d3e3fd]"
                           title="Open the screenshot sheet"
                         >{r.evidenceSheet} ({findCase(doc, r.caseId)?.c.evidence.length ?? 0})</button>

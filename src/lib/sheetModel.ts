@@ -32,7 +32,10 @@ export interface SheetRow {
 
 export interface EvidenceSheet {
   name: string
+  /** The first test case using this sheet (its row is where "back to Sheet1" goes). */
   caseId: string
+  /** Every test case whose screenshots are exactly this sheet's: they all link to it. */
+  caseIds: string[]
   title: string
   images: Evidence[]
 }
@@ -54,6 +57,8 @@ export function buildSheet(doc: QaDoc): SheetModel {
   const rows: SheetRow[] = []
   const evidence: EvidenceSheet[] = []
   let stepNo = 0
+  // Test cases with the very same screenshots share one evidence sheet instead of repeating it.
+  const shared = new Map<string, { sheet: EvidenceSheet; tcIds: string[]; about: string }>()
 
   for (const step of doc.steps) {
     if (!step.cases.length) continue
@@ -67,8 +72,19 @@ export function buildSheet(doc: QaDoc): SheetModel {
       let actual = maskSecrets(c.actual.trim())
       let evidenceSheet: string | undefined
       if (images.length) {
-        const name = `Sheet${evidence.length + 2}`
-        evidence.push({ name, caseId: c.id, title: `${c.tcId} — ${c.input || c.expected}`.trim(), images })
+        const key = images.map((x) => x.id).join(' ')
+        const same = shared.get(key)
+        if (same) {
+          same.sheet.caseIds.push(c.id)
+          same.tcIds.push(c.tcId)
+          same.sheet.title = `${same.tcIds.filter(Boolean).join(', ')} — ${same.about}`.trim()
+        } else {
+          const about = c.input || c.expected
+          const sheet: EvidenceSheet = { name: `Sheet${evidence.length + 2}`, caseId: c.id, caseIds: [c.id], title: `${c.tcId} — ${about}`.trim(), images }
+          evidence.push(sheet)
+          shared.set(key, { sheet, tcIds: [c.tcId], about })
+        }
+        const name = (same?.sheet ?? evidence[evidence.length - 1]!).name
         evidenceSheet = name
         actual = actual ? `${actual}\n\n(see ${name})` : name
       }

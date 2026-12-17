@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { available, GROUPS, nameTaken, PRESETS, presetById, stepFromPreset, TEAM_START } from './library.ts'
+import { apiSide, available, baseTcId, GROUPS, nameTaken, PRESETS, presetById, sideTcId, stepFromPreset, tagApiCases, TEAM_START } from './library.ts'
 import { detectInterface, presetsForFlow } from './detect.ts'
 import { guessPreset } from './importXlsx.ts'
 import { cleanEntry } from '../../server/library.ts'
@@ -59,5 +59,31 @@ describe('server library validation', () => {
     expect(() => cleanEntry({ ...base, name: ' ' })).toThrow(/name/)
     expect(() => cleanEntry({ ...base, cases: [] })).toThrow(/test case/)
     expect(() => cleanEntry({ ...base, id: '../x' })).toThrow(/id/)
+  })
+})
+
+describe('Bizom / client API test case IDs', () => {
+  it('tells Bizom URLs from client ones', () => {
+    expect(apiSide('https://api.bizom.in/oauth/directLogin/xml')).toBe('BZ')
+    expect(apiSide('https://stagingapi.bizomstaging.in/x')).toBe('BZ')
+    expect(apiSide('${configs.bizom.baseUrl}/orders')).toBe('BZ')
+    expect(apiSide('https://erp.client.com/api/v1/orders?source=bizom')).toBe('CL') // only the host counts
+    expect(apiSide('https://10.2.3.4:8443/sap/orders')).toBe('CL')
+    expect(apiSide('')).toBeUndefined()
+    expect(apiSide('ask the client')).toBeUndefined()
+  })
+
+  it('names the API test cases BZ or CL from the step URL, and back', () => {
+    const s = stepFromPreset('source-api')
+    expect(s.cases[0]!.tcId).toBe('TC_API_003') // no URL yet
+    const cl = tagApiCases({ ...s, apiUsed: 'https://erp.client.com/api' })
+    expect(cl.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006'])
+    const bz = tagApiCases({ ...cl, apiUsed: 'https://api.bizom.in/x' })
+    expect(bz.cases[0]!.tcId).toBe('TC_BZ_API_003')
+    expect(baseTcId('TC_BZ_API_003')).toBe('TC_API_003')
+    expect(sideTcId('TC_SFTP_001', 'BZ')).toBe('TC_SFTP_001')
+    expect(stepFromPreset('bizom-token').cases[0]!.tcId).toBe('TC_BZ_API_001')
+    const file = stepFromPreset('file-read')
+    expect(tagApiCases({ ...file, apiUsed: 'https://api.bizom.in' }).cases.map((c) => c.tcId)).toEqual(file.cases.map((c) => c.tcId)) // only API steps
   })
 })

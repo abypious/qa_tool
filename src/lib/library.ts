@@ -489,14 +489,52 @@ export function nextTcId(prefix: string, used: string[]): string {
   return `${prefix}${String(n).padStart(3, '0')}`
 }
 
+/**
+ * Whose API a step calls, from its URL: Bizom (BZ) or the client (CL). Undefined while there is no URL yet.
+ * Bizom: the host has "bizom" in it (api.bizom.in, stagingapi.bizomstaging.in, reports.bizom.in…) or the
+ * URL is an OIP setting named after Bizom (${configs.bizom.url}/…).
+ */
+export function apiSide(apiUsed: string): 'BZ' | 'CL' | undefined {
+  const t = apiUsed.trim()
+  if (!t) return undefined
+  const m = /(?:https?:\/\/)?((?:\$\{[^}]*\}|[\w-]+(?:\.[\w-]+)+)(?::\d+)?)(?=[/?#\s]|$)/i.exec(t)
+  if (!m) return undefined
+  return /bizom/i.test(m[1]!) ? 'BZ' : 'CL'
+}
+
+const API_TC = /^TC_(?:(?:BZ|CL)_)?API_(\d+[A-Z]?)$/i
+
+/** TC_API_003, TC_BZ_API_003 and TC_CL_API_003 are the same test case: the form without BZ / CL. */
+export const baseTcId = (id: string) => id.trim().replace(API_TC, 'TC_API_$1')
+
+/** The test case ID for a step calling `side`'s API: TC_API_003 → TC_BZ_API_003 / TC_CL_API_003. Other IDs stay. */
+export function sideTcId(id: string, side: 'BZ' | 'CL' | undefined): string {
+  return side && API_TC.test(id.trim()) ? id.trim().replace(API_TC, `TC_${side}_API_$1`) : id
+}
+
+/** API test case IDs of a step named after whose API its URL calls (BZ for Bizom, CL for the client). */
+export function tagApiCases(step: Step): Step {
+  if (presetById(step.presetId)?.apiLabel !== 'API URL') return step
+  const side = apiSide(step.apiUsed)
+  if (!side) return step
+  let changed = false
+  const cases = step.cases.map((c) => {
+    const tcId = sideTcId(c.tcId, side)
+    if (tcId === c.tcId) return c
+    changed = true
+    return { ...c, tcId }
+  })
+  return changed ? { ...step, cases } : step
+}
+
 export function stepFromPreset(presetId: string, overrides: Partial<Pick<Step, 'apiUsed' | 'title'>> = {}): Step {
   const p = presetById(presetId)
   if (!p) throw new Error(`Unknown step type: ${presetId}`)
-  return {
+  return tagApiCases({
     id: uid(),
     presetId: p.id,
     title: overrides.title ?? p.title,
     apiUsed: overrides.apiUsed ?? p.apiDefault ?? '',
     cases: p.cases.map(caseFrom),
-  }
+  })
 }

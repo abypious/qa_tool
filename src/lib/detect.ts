@@ -63,8 +63,6 @@ export function detectInterface(name: string): Detection {
   const last = right[right.length - 1]?.toLowerCase()
   if (last && ENVS.includes(last)) {
     env = right.pop()!
-  } else {
-    notes.push('No environment (Dev / Prod) at the end of the name.')
   }
 
   const src = endpoint(left)
@@ -76,7 +74,6 @@ export function detectInterface(name: string): Detection {
   if (!src.bizom && !tgt.bizom && src.kind !== 'UNKNOWN' && tgt.kind !== 'UNKNOWN') {
     if (tgt.kind === 'API') tgt.bizom = true
     else if (src.kind === 'API') src.bizom = true
-    notes.push('“Bizom” is not in the name; assumed the Bizom side.')
   }
 
   const flow = `${word(src.kind)} to ${word(tgt.kind)}`

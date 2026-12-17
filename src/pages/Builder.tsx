@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { AlertCircle, ArrowLeft, Check, ChevronDown, CloudUpload, Download, ExternalLink, Eye, FileSpreadsheet, Loader2, TriangleAlert } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Check, ChevronDown, CloudUpload, Download, ExternalLink, Eye, FileSpreadsheet, LayoutGrid, List, Loader2, TriangleAlert } from 'lucide-react'
 import { go } from '../App.tsx'
 import { LibraryPanel, DND_PRESET, DND_STEP } from '../components/LibraryPanel.tsx'
 import { StepCard, type StepActions } from '../components/StepCard.tsx'
@@ -12,8 +12,10 @@ import { reviewDoc, type Issue } from '../lib/checks.ts'
 import { FLOWS } from '../lib/detect.ts'
 import { driveConfigured, isSignedIn, loadGis, preloadDriveToken, saveToDrive, signIn } from '../lib/drive.ts'
 import { fingerprint, hash } from '../lib/dupes.ts'
-import { readImage } from '../lib/images.ts'
-import { presetById, stepFromPreset, useLibrary } from '../lib/library.ts'
+import { imagesFrom, readImage } from '../lib/images.ts'
+import { STAGE, stageOf } from '../lib/stage.ts'
+import { PresetIcon } from '../components/PresetIcon.tsx'
+import { apiSide, presetById, sideTcId, stepFromPreset, tagApiCases, useLibrary } from '../lib/library.ts'
 import { backupSync, getDoc, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
@@ -32,6 +34,15 @@ export function Builder({ id }: { id: string }) {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [copiedCase, setCopiedCase] = useState<TestCase | null>(null)
   const [showNotes, setShowNotes] = useState(false)
+  // The test case a pasted screenshot goes to: the one opened last (not wherever the keyboard focus was left).
+  const [activeCase, setActiveCase] = useState<string | null>(null)
+  const openCase = useCallback((caseId: string) => { setExpanded(new Set([caseId])); setActiveCase(caseId) }, [])
+  // Screenshot being linked to more test cases.
+  const [linking, setLinking] = useState<Evidence | null>(null)
+  // List: every step one under the other. Blocks: a tile per step; the chosen one opens below.
+  const [view, setView] = useState<'list' | 'blocks'>(() => (localStorage.getItem('qa.builderView') === 'blocks' ? 'blocks' : 'list'))
+  const [chosenStep, setChosenStep] = useState<string | null>(null)
+  useEffect(() => { localStorage.setItem('qa.builderView', view) }, [view])
   const loaded = useRef(false)
 
   // Load
@@ -109,17 +120,47 @@ export function Builder({ id }: { id: string }) {
     mutate((d) => ({
       ...d,
       evidence: [...d.evidence.filter((e) => e.id !== item.replaces), masked],
-      steps: d.steps.map((s) => (s.id !== item.stepId ? s : {
+      // Found by id wherever the case is now (it may have moved while the screenshot was being checked).
+      // A screenshot with secrets hidden replaces it in every test case it is linked to.
+      steps: d.steps.map((s) => ({
         ...s,
-        cases: s.cases.map((c) => (c.id !== item.caseId ? c : {
-          ...c,
-          evidence: item.replaces ? c.evidence.map((x) => (x === item.replaces ? masked.id : x)) : [...c.evidence, masked.id],
-        })),
+        cases: s.cases.map((c) => item.replaces
+          ? (c.evidence.includes(item.replaces) ? { ...c, evidence: c.evidence.map((x) => (x === item.replaces ? masked.id : x)) } : c)
+          : (c.id === item.caseId ? { ...c, evidence: [...c.evidence, masked.id] } : c)),
       })),
     }))
     setRedactQueue((q) => q.slice(1))
     setToast(item.replaces ? 'Screenshot updated' : 'Screenshot added')
   }, [mutate])
+
+  // Ctrl+V with a screenshot anywhere on the page goes to the open test case.
+  const pasteState = useRef({ doc, expanded, activeCase, busy: false })
+  pasteState.current = { doc, expanded, activeCase, busy: sheetOpen || !!dialog || !!viewing || !!linking || redactQueue.length > 0 }
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const { doc: d, expanded: open, activeCase: active, busy } = pasteState.current
+      if (busy || !d) return // the sheet preview and dialogs handle their own pastes
+      const files = imagesFrom(e.clipboardData)
+      if (!files.length) return
+      // Cells copied from Excel come with a picture of them too: in a text field, paste the text.
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT') && e.clipboardData?.getData('text/plain')) return
+      e.preventDefault()
+      const target = active && open.has(active) ? active : open.size === 1 ? [...open][0]! : null
+      const found = target ? findCase(d, target) : undefined
+      if (!found) { setToast('Open the test case the screenshot is for, then paste it'); return }
+      void addImages(found.step.id, found.c.id, files)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [addImages])
+
+  // How many test cases use each screenshot.
+  const imageUses = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const s of doc?.steps ?? []) for (const c of s.cases) for (const id of c.evidence) m.set(id, (m.get(id) ?? 0) + 1)
+    return m
+  }, [doc?.steps])
 
   const evidenceMap = useMemo(() => new Map((doc?.evidence ?? []).map((e) => [e.id, e])), [doc?.evidence])
   const stepList = useMemo(() => (doc?.steps ?? []).map((s) => ({ id: s.id, title: s.title })), [doc?.steps])
@@ -139,8 +180,12 @@ export function Builder({ id }: { id: string }) {
 
   const stepActions = (step: Step, index: number): StepActions => ({
     rename: (title) => mapStep(step.id, (s) => ({ ...s, title })),
-    setApi: (apiUsed) => mapStep(step.id, (s) => ({ ...s, apiUsed })),
-    addCase: (c) => { mapStep(step.id, (s) => ({ ...s, cases: [...s.cases, c] })); setExpanded(new Set([c.id])) },
+    // The URL tells whose API it is: its API test cases become TC_BZ_API_… (Bizom) or TC_CL_API_… (client).
+    setApi: (apiUsed) => mapStep(step.id, (s) => tagApiCases({ ...s, apiUsed })),
+    addCase: (c) => {
+      mapStep(step.id, (s) => ({ ...s, cases: [...s.cases, presetById(s.presetId)?.apiLabel === 'API URL' ? { ...c, tcId: sideTcId(c.tcId, apiSide(s.apiUsed)) } : c] }))
+      openCase(c.id)
+    },
     updateCase: (caseId, patch) => mapStep(step.id, (s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, ...patch } : c)) })),
     removeCase: (caseId) => mutate((d) => removeCase(d, caseId)),
     addImages: (caseId, files) => addImages(step.id, caseId, files),
@@ -165,7 +210,7 @@ export function Builder({ id }: { id: string }) {
       if (!copiedCase) return
       let id = ''
       mutate((d) => { const r = copyCase(d, copiedCase, step.id, null); id = r.id; return r.doc })
-      setExpanded(new Set([id]))
+      setTimeout(() => openCase(id))
     },
     duplicateCase: (caseId) => {
       let id = ''
@@ -176,7 +221,7 @@ export function Builder({ id }: { id: string }) {
         id = r.id
         return r.doc
       })
-      setExpanded(new Set([id]))
+      setTimeout(() => openCase(id))
     },
     moveCaseTo: (caseId, stepId) => {
       mutate((d) => moveCase(d, caseId, stepId, null))
@@ -196,6 +241,8 @@ export function Builder({ id }: { id: string }) {
   })
 
   const p = progress(doc)
+  // Blocks view: the chosen step (the first one until a block is clicked).
+  const shownStep = doc.steps.find((s) => s.id === chosenStep) ?? doc.steps[0]
   let n = 0
   const numbers = doc.steps.map((s) => ((presetById(s.presetId)?.numbered ?? true) && s.cases.length ? ++n : null))
 
@@ -264,8 +311,28 @@ export function Builder({ id }: { id: string }) {
             </section>
 
             {/* Steps with drop zones */}
-            <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, 0) : t.step && moveStep(t.step, 0))} />
-            {doc.steps.map((s, i) => (
+            {doc.steps.length > 0 && (
+              <div className="flex items-center gap-3 pt-1">
+                <span className="text-xs font-medium text-muted">{doc.steps.length} step{doc.steps.length > 1 ? 's' : ''}</span>
+                <div className="ml-auto flex overflow-hidden rounded-full border border-line bg-surface" role="radiogroup" aria-label="Show steps as">
+                  {([['list', 'List', <List size={15} key="l" />], ['blocks', 'Blocks', <LayoutGrid size={15} key="b" />]] as const).map(([v, label, icon]) => (
+                    <button key={v} role="radio" aria-checked={view === v} onClick={() => setView(v)} className={cx('flex h-8 items-center gap-1.5 border-l border-line px-3 text-xs first:border-l-0', view === v ? 'bg-primary-soft font-medium text-[#001d35]' : 'text-muted hover:bg-hover')}>
+                      {icon} {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {view === 'blocks' && doc.steps.length > 0 && (
+              <StepBlocks
+                steps={doc.steps}
+                numbers={numbers}
+                chosen={shownStep?.id ?? null}
+                onChoose={setChosenStep}
+              />
+            )}
+            {view === 'list' && <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, 0) : t.step && moveStep(t.step, 0))} />}
+            {doc.steps.map((s, i) => (view === 'list' || s.id === shownStep?.id) && (
               <div key={s.id} id={`step-${s.id}`} className="space-y-3">
                 <StepCard
                   step={s}
@@ -274,20 +341,24 @@ export function Builder({ id }: { id: string }) {
                   isLast={i === doc.steps.length - 1}
                   allTcIds={allTcIds}
                   evidence={evidenceMap}
+                  imageUses={imageUses}
                   expanded={expanded}
-                  onToggleCase={(cid) => setExpanded((x) => {
-                    if (x.has(cid)) return new Set()
+                  activeCase={activeCase}
+                  onActivateCase={setActiveCase}
+                  onToggleCase={(cid) => {
+                    if (expanded.has(cid)) { setExpanded(new Set()); return }
                     // one case open at a time: keep the newly opened one in view after the previous one collapses
+                    openCase(cid)
                     requestAnimationFrame(() => document.getElementById(`case-${cid}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
-                    return new Set([cid])
-                  })}
+                  }}
                   onViewImage={setViewing}
+                  onLinkImage={setLinking}
                   onDragState={setDragging}
                   actions={stepActions(s, i)}
                   steps={stepList}
                   copied={copiedCase ? copiedCase.tcId || 'test case' : null}
                 />
-                <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, i + 1) : t.step && moveStep(t.step, i + 1))} />
+                {view === 'list' && <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, i + 1) : t.step && moveStep(t.step, i + 1))} />}
               </div>
             ))}
             {!doc.steps.length && <p className="rounded-2xl border-2 border-dashed border-line p-10 text-center text-muted">Drag steps here from the library on the left.</p>}
@@ -302,6 +373,20 @@ export function Builder({ id }: { id: string }) {
           note={redactQueue.length > 1 ? `Screenshot 1 of ${redactQueue.length}` : undefined}
           onApply={(masked) => attachMasked(redactQueue[0]!, masked)}
           onSkip={() => setRedactQueue((q) => q.slice(1))}
+        />
+      )}
+      {linking && (
+        <LinkImageDialog
+          doc={doc}
+          image={linking}
+          onToggle={(caseId, on) => mutate((d) => {
+            const f = findCase(d, caseId)
+            if (!f) return d
+            if (!on) return removeImage(d, linking.id, caseId)
+            if (f.c.evidence.includes(linking.id)) return d
+            return { ...d, steps: d.steps.map((s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, evidence: [...c.evidence, linking.id] } : c)) })) }
+          })}
+          onClose={() => setLinking(null)}
         />
       )}
       {viewing && (
@@ -319,7 +404,9 @@ export function Builder({ id }: { id: string }) {
           onJump={(caseId) => {
             setSheetOpen(false)
             setDialog(null)
-            setExpanded(new Set([caseId]))
+            openCase(caseId)
+            const f = findCase(doc, caseId)
+            if (f) setChosenStep(f.step.id)
             setTimeout(() => document.getElementById(`case-${caseId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 60)
           }}
           onSaved={(drive, opened, warning) => {
@@ -468,6 +555,84 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
           <p className="flex items-center gap-2 rounded-lg bg-pass-soft p-3 text-pass"><Check size={16} /> Every test case has a status and evidence.</p>
         )}
         {error && <p className="rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
+      </div>
+    </Dialog>
+  )
+}
+
+/** A tile per step, coloured by what it does; clicking one opens that step below. */
+function StepBlocks({ steps, numbers, chosen, onChoose }: { steps: Step[]; numbers: (number | null)[]; chosen: string | null; onChoose: (id: string) => void }) {
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2.5">
+      {steps.map((s, i) => {
+        const c = STAGE[stageOf(s.presetId)]
+        const done = s.cases.filter((x) => x.status).length
+        const failed = s.cases.some((x) => x.status === 'Failed')
+        const on = s.id === chosen
+        return (
+          <button
+            key={s.id}
+            onClick={() => onChoose(s.id)}
+            aria-pressed={on}
+            style={{ borderColor: on ? c.edge : undefined, boxShadow: on ? `0 0 0 2px ${c.edge}` : undefined, background: on ? c.soft : undefined }}
+            className="flex flex-col gap-2 rounded-2xl border border-line border-l-4 bg-surface p-3 text-left transition-shadow hover:shadow-md"
+          >
+            <span className="flex items-center gap-2">
+              <PresetIcon id={s.presetId} size="sm" />
+              <span className="min-w-0">
+                <span className="block text-[11px] font-medium uppercase tracking-wide" style={{ color: c.strong }}>{numbers[i] ? `Step ${numbers[i]} · ${c.label}` : c.label}</span>
+                <span className="block truncate text-sm font-medium text-ink">{s.title}</span>
+              </span>
+            </span>
+            <span className="flex items-center gap-2 text-xs text-muted">
+              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-pill">
+                <span className="block h-full rounded-full" style={{ width: `${s.cases.length ? (done / s.cases.length) * 100 : 0}%`, background: failed ? '#d93025' : c.edge }} />
+              </span>
+              {done}/{s.cases.length}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Puts one screenshot on more test cases (the same picture is evidence for each of them). */
+function LinkImageDialog({ doc, image, onToggle, onClose }: { doc: QaDoc; image: Evidence; onToggle: (caseId: string, on: boolean) => void; onClose: () => void }) {
+  const [q, setQ] = useState('')
+  const uses = doc.steps.flatMap((s) => s.cases).filter((c) => c.evidence.includes(image.id)).length
+  const match = (c: TestCase) => !q.trim() || `${c.tcId} ${c.input} ${c.expected}`.toLowerCase().includes(q.trim().toLowerCase())
+  return (
+    <Dialog title="Use this screenshot for other test cases" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+      <div className="space-y-3 text-sm">
+        <div className="flex items-center gap-3">
+          <img src={image.dataUrl} alt={image.name} className="h-16 w-24 shrink-0 rounded-lg border border-line object-cover object-top" />
+          <p className="text-muted">Tick every test case this screenshot is evidence for. It is used by <b className="text-ink">{uses}</b> test case{uses === 1 ? '' : 's'}; test cases with exactly the same screenshots share one sheet in the export.</p>
+        </div>
+        <input autoFocus className={inputCls} placeholder="Find a test case…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="max-h-96 overflow-auto rounded-2xl border border-line">
+          {doc.steps.map((s) => {
+            const cases = s.cases.filter(match)
+            if (!cases.length) return null
+            const c0 = STAGE[stageOf(s.presetId)]
+            return (
+              <div key={s.id}>
+                <div className="sticky top-0 border-b border-line px-3 py-1.5 text-xs font-medium" style={{ background: c0.soft, color: c0.strong }}>{s.title}</div>
+                {cases.map((c) => {
+                  const on = c.evidence.includes(image.id)
+                  const last = on && uses === 1
+                  return (
+                    <label key={c.id} className={cx('flex items-start gap-3 border-b border-line px-3 py-2 last:border-b-0', last ? 'opacity-60' : 'cursor-pointer hover:bg-hover')} title={last ? 'The screenshot has to stay on at least one test case (remove it from the test case instead)' : undefined}>
+                      <input type="checkbox" className="mt-0.5" checked={on} disabled={last} onChange={(e) => onToggle(c.id, e.target.checked)} />
+                      <span className="w-36 shrink-0 font-mono text-xs text-primary">{c.tcId || '(no ID)'}</span>
+                      <span className="min-w-0 flex-1 truncate text-muted">{c.input || c.expected.split('\n')[0] || 'Not written yet'}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
       </div>
     </Dialog>
   )
