@@ -1,4 +1,4 @@
-import { ClipboardCheck, Cloud, Database, Download, FileInput, FileOutput, GitCompareArrows, KeyRound, ListChecks, Repeat, Settings2, Upload } from 'lucide-react'
+import { Braces, ClipboardCheck, Cloud, Cpu, Database, Download, FileInput, FileOutput, GitCompareArrows, KeyRound, ListChecks, Repeat, Settings2, Upload } from 'lucide-react'
 import { presetById } from '../lib/library.ts'
 import { STAGE, stageOf } from '../lib/stage.ts'
 import { cx } from './ui.tsx'
@@ -22,6 +22,8 @@ const ICONS: Record<string, typeof KeyRound> = {
   requirement: ListChecks,
   job: Settings2,
   subloop: Repeat,
+  graalvm: Cpu,
+  'global-variable': Braces,
 }
 
 /** Team entries get the icon of their kind: group + what goes in API USED. */
@@ -31,7 +33,7 @@ function iconFor(id: string): typeof KeyRound {
   const p = presetById(id)
   if (!p) return ClipboardCheck
   const src = p.group === 'Source'
-  return ({ token: KeyRound, get: Download, post: Upload, file: src ? FileInput : FileOutput, db: Database, check: ListChecks, job: Settings2 } as const)[stageOf(id)]
+  return ({ token: KeyRound, get: Download, post: Upload, file: src ? FileInput : FileOutput, db: Database, check: ListChecks, job: Settings2, other: Braces } as const)[stageOf(id)]
 }
 
 /** The step's icon in the colour of its kind (token, get, post, SFTP file, database, check). */

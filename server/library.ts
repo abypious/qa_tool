@@ -6,7 +6,7 @@ import { StorageError } from './storage/connect.ts'
  * Everyone using the tool sees the same list.
  */
 
-const GROUPS = ['Authentication', 'Source', 'Destination', 'Checks']
+const GROUPS = ['Authentication', 'Source', 'Destination', 'Checks', 'Other']
 const API_LABELS = ['API URL', 'SFTP connection', 'DB connection', '']
 const TEST_TYPES = ['Positive', 'Negative', 'Validation']
 const STATUSES = ['', 'Passed', 'Partially passed', 'Failed']

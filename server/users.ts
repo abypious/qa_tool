@@ -7,12 +7,17 @@ import { normEmail } from './auth.ts'
  * Only the emails in the list can sign in; admins manage the list on the Users page.
  */
 
-export type Role = 'admin' | 'member'
+/** reviewer: someone from a client who may only read their client's sheets and comment on them. */
+export type Role = 'admin' | 'member' | 'reviewer'
 export interface User {
   email: string
   /** Shown as owner name on sheets and library steps. */
   name: string
   role: Role
+  /** Reviewers only: the clients whose sheets they may see (names as in the client list). */
+  clients?: string[]
+  /** Reviewers only: every client in these environments of the client list (e.g. "New Prod"). */
+  envs?: string[]
   addedBy: string
   addedAt: string
   lastLogin?: string
@@ -72,17 +77,20 @@ export class UsersStore {
   }
 
   /** Adds a person, or updates their name / role. */
-  async upsert(input: { email: string; name: string; role: Role }, by: string): Promise<UserList> {
+  async upsert(input: { email: string; name: string; role: Role; clients?: string[]; envs?: string[] }, by: string): Promise<UserList> {
     const email = normEmail(input.email)
     const name = input.name.trim().slice(0, 80)
     if (!EMAIL.test(email)) throw new StorageError('IO', 'That is not a valid email address.')
     if (!name) throw new StorageError('IO', 'Give the person a name (it is used as the owner name).')
-    const role: Role = input.role === 'admin' ? 'admin' : 'member'
+    const role: Role = input.role === 'admin' ? 'admin' : input.role === 'reviewer' ? 'reviewer' : 'member'
+    const clients = role === 'reviewer' ? [...new Set((input.clients ?? []).map((c) => String(c).trim()).filter(Boolean))].slice(0, 50) : undefined
+    const envs = role === 'reviewer' ? [...new Set((input.envs ?? []).map((e) => String(e).trim()).filter(Boolean))].slice(0, 20) : undefined
+    if (role === 'reviewer' && !clients!.length && !envs!.length) throw new StorageError('IO', 'Choose the clients or environments whose sheets this reviewer may see.')
     return this.#change((users) => {
       if (users.some((u) => u.email !== email && u.name.toLowerCase() === name.toLowerCase())) throw new StorageError('IO', `Another person is already called “${name}”.`)
       const u = users.find((x) => x.email === email)
-      if (u) { u.name = name; u.role = role; return users }
-      return [...users, { email, name, role, addedBy: by, addedAt: new Date().toISOString() }]
+      if (u) { u.name = name; u.role = role; if (clients) u.clients = clients; else delete u.clients; if (envs) u.envs = envs; else delete u.envs; return users }
+      return [...users, { email, name, role, ...(clients ? { clients } : {}), ...(envs ? { envs } : {}), addedBy: by, addedAt: new Date().toISOString() }]
     })
   }
 

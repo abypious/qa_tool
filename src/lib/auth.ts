@@ -7,11 +7,12 @@ import { OWNERS } from './types.ts'
  * The server decides: only emails on the Users list can sign in.
  */
 
-export type Role = 'admin' | 'member'
-export interface Me { email: string; name: string; role: Role; picture?: string }
+/** reviewer: someone from a client who can only read their client's sheets and comment on them. */
+export type Role = 'admin' | 'member' | 'reviewer'
+export interface Me { email: string; name: string; role: Role; picture?: string; clients?: string[]; envs?: string[] }
 export interface Person { email: string; name: string }
 export interface Activity { at: string; action: string; target?: string; sheetId?: string; count?: number }
-export interface UserRow extends Person { role: Role; addedBy: string; addedAt: string; lastLogin?: string; lastActivity: Activity | null }
+export interface UserRow extends Person { role: Role; clients?: string[]; envs?: string[]; addedBy: string; addedAt: string; lastLogin?: string; lastActivity: Activity | null }
 
 interface AuthState { me: Me | null | undefined; people: Person[] }
 let state: AuthState = { me: undefined, people: [] }
@@ -32,7 +33,7 @@ export async function loadMe(): Promise<void> {
     const me = await api<Me | { signedIn: false }>('/auth/me')
     if (!('email' in me)) { set({ me: null }); return }
     set({ me })
-    void loadPeople()
+    if (me.role !== 'reviewer') void loadPeople()
   } catch (e) {
     if (/sign in/i.test((e as Error).message)) set({ me: null })
     else throw e
@@ -42,7 +43,7 @@ export async function loadMe(): Promise<void> {
 export async function signInWithGoogle(credential: string): Promise<void> {
   const me = await api<Me>('/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credential }) })
   set({ me })
-  void loadPeople()
+  if (me.role !== 'reviewer') void loadPeople()
 }
 
 export async function signOut(): Promise<void> {
@@ -72,7 +73,7 @@ export const myName = (): string => state.me?.name || ownerNames()[0] || ''
 
 export const listUsers = () => api<{ version: number; users: UserRow[] }>('/users')
 
-export async function saveUser(u: { email: string; name: string; role: Role }) {
+export async function saveUser(u: { email: string; name: string; role: Role; clients?: string[]; envs?: string[] }) {
   await api('/users', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(u) })
   await loadPeople()
   if (state.me && u.email.trim().toLowerCase() === state.me.email) set({ me: { ...state.me, name: u.name.trim(), role: u.role } })

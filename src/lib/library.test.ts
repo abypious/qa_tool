@@ -11,8 +11,9 @@ describe('step library', () => {
     expect(by('Source')).toEqual(['Get API', 'File Read', 'DB Read', 'Bizom Report'])
     expect(by('Destination')).toEqual(['Post API', 'File Write', 'DB Write'])
     expect(by('Checks')).toEqual(['Mapping', 'Business Rule', 'Job Settings', 'Subloop'])
+    expect(by('Other')).toEqual(['GraalVM', 'Global Variable'])
     expect(PRESETS.every((p) => p.builtIn)).toBe(true)
-    expect(GROUPS).toHaveLength(4)
+    expect(GROUPS).toHaveLength(5)
   })
 
   it('starts the team entries with the report S3 link and Bizom / client API steps, owned and editable', () => {

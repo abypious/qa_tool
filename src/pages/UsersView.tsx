@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, FilePlus2, FileSpreadsheet, FileX2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
+import { MessageSquare, AlertCircle, FilePlus2, FileSpreadsheet, FileX2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
 import { go } from '../App.tsx'
 import { listUsers, removeUser, saveUser, useMe, userActivity, type Activity, type Role, type UserRow } from '../lib/auth.ts'
+import { ENVIRONMENTS, loadClients } from '../lib/clients.ts'
 import { Button, cx, Dialog, Field, IconButton, inputCls, Toast , Skeleton, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
 
 /** People who may sign in, and what each of them did. Admins manage the list; everyone sees their own activity. */
@@ -83,7 +84,7 @@ export function UsersView() {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3"><RolePill role={u.role} /></td>
+                      <td className="truncate px-3"><RolePill role={u.role} clients={u.clients} envs={u.envs} /></td>
                       <td className="px-3 text-muted">{u.lastLogin ? ago(u.lastLogin) : <span className="text-faint">never</span>}</td>
                       <td className="truncate px-3 text-muted">{u.lastActivity ? <>{describe(u.lastActivity)} · <span className="text-faint">{ago(u.lastActivity.at)}</span></> : <span className="text-faint">—</span>}</td>
                       <td className="px-2 text-right">
@@ -177,6 +178,10 @@ const ICON: Record<string, typeof LogIn> = {
   'added user': UserCog,
   'updated user': UserCog,
   'removed user': UserCog,
+  commented: MessageSquare,
+  'replied to a comment': MessageSquare,
+  'resolved a comment': MessageSquare,
+  'reopened a comment': MessageSquare,
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
@@ -196,7 +201,9 @@ function Avatar({ name }: { name: string }) {
   return <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#e8f0fe] text-xs font-medium text-[#1967d2]">{initials || '?'}</span>
 }
 
-function RolePill({ role }: { role: Role }) {
+function RolePill({ role, clients, envs }: { role: Role; clients?: string[]; envs?: string[] }) {
+  const scope = [...(envs ?? []).map((e) => `all ${e}`), ...(clients ?? [])].join(', ')
+  if (role === 'reviewer') return <span title={`Can read and comment on the sheets of: ${scope}`} className="inline-block max-w-full truncate rounded-full bg-[#e8f0fe] px-2 py-0.5 text-xs text-[#1967d2]">Reviewer · {scope}</span>
   return <span className={cx('rounded-full px-2 py-0.5 text-xs', role === 'admin' ? 'bg-part-soft text-part' : 'bg-pill text-muted')}>{role === 'admin' ? 'Admin' : 'Member'}</span>
 }
 
@@ -205,6 +212,12 @@ function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose:
   const [email, setEmail] = useState(person?.email ?? '')
   const [name, setName] = useState(person?.name ?? '')
   const [role, setRole] = useState<Role>(person?.role ?? 'member')
+  const [clients, setClients] = useState<string[]>(person?.clients ?? [])
+  const [envs, setEnvs] = useState<string[]>(person?.envs ?? [])
+  const [known, setKnown] = useState<{ name: string; envs: string[] }[]>([])
+  useEffect(() => {
+    loadClients().then((l) => setKnown(l.clients.map((c) => ({ name: c.name, envs: c.env.split(',').map((e) => e.trim()).filter(Boolean) })).sort((a, b) => a.name.localeCompare(b.name))), () => undefined)
+  }, [])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const self = person?.email === me.email
@@ -213,7 +226,7 @@ function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose:
     setBusy(true)
     setErr('')
     try {
-      await saveUser({ email, name, role })
+      await saveUser({ email, name, role, clients: role === 'reviewer' ? clients : undefined, envs: role === 'reviewer' ? envs : undefined })
       onSaved(name.trim(), !person)
     } catch (e) {
       setErr((e as Error).message)
@@ -229,7 +242,7 @@ function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose:
         <>
           {err && <span className="mr-auto text-sm text-fail">{err}</span>}
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={busy || !email.trim() || !name.trim()} onClick={save}>{busy ? 'Saving…' : person ? 'Save' : 'Add'}</Button>
+          <Button variant="primary" disabled={busy || !email.trim() || !name.trim() || (role === 'reviewer' && !clients.length && !envs.length)} onClick={save}>{busy ? 'Saving…' : person ? 'Save' : 'Add'}</Button>
         </>
       }
     >
@@ -240,14 +253,72 @@ function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose:
         <Field label="Name" hint="Shown as the owner of their sheets and library steps.">
           <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sandra" autoFocus={!!person} />
         </Field>
-        <Field label="Role" hint={self ? 'You cannot remove your own admin role here; ask another admin.' : 'Admins can add and remove people and see everyone’s activity.'}>
+        <Field label="Role" hint={self ? 'You cannot remove your own admin role here; ask another admin.' : role === 'reviewer' ? 'Someone from the client: can only read their client’s sheets and comment on them. No editing, downloading or anything else.' : 'Admins can add and remove people and see everyone’s activity.'}>
           <select className={inputCls} value={role} disabled={self} onChange={(e) => setRole(e.target.value as Role)}>
             <option value="member">Member</option>
             <option value="admin">Admin</option>
+            <option value="reviewer">Client reviewer</option>
           </select>
         </Field>
+        {role === 'reviewer' && <ReviewerScope known={known} clients={clients} envs={envs} onClients={setClients} onEnvs={setEnvs} />}
       </div>
     </Dialog>
+  )
+}
+
+/** Which sheets a reviewer sees: whole environments (New Prod, Old Prod…) and/or single clients. */
+function ReviewerScope({ known, clients, envs, onClients, onEnvs }: {
+  known: { name: string; envs: string[] }[]
+  clients: string[]
+  envs: string[]
+  onClients: (c: string[]) => void
+  onEnvs: (e: string[]) => void
+}) {
+  const [q, setQ] = useState('')
+  const lower = (s: string) => s.toLowerCase()
+  const allEnvs = [...new Set([...ENVIRONMENTS, ...known.flatMap((c) => c.envs)])]
+  const count = (e: string) => known.filter((c) => c.envs.some((x) => lower(x) === lower(e))).length
+  const byEnv = (c: { envs: string[] }) => c.envs.some((x) => envs.some((e) => lower(e) === lower(x)))
+  const covered = new Set(known.filter(byEnv).map((c) => c.name))
+  const total = new Set([...covered, ...clients]).size
+  const shown = known.filter((c) => !q.trim() || lower(c.name).includes(lower(q.trim())))
+  const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
+  return (
+    <>
+      <Field label="Environments" hint="Every client in a ticked environment, including clients added to it later.">
+        <div className="flex flex-wrap gap-1.5">
+          {allEnvs.map((e) => (
+            <label key={e} className={cx('flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-sm', envs.includes(e) ? 'border-primary bg-primary-soft' : 'border-line hover:bg-hover')}>
+              <input type="checkbox" className="accent-[#1a73e8]" checked={envs.includes(e)} onChange={() => onEnvs(toggle(envs, e))} />
+              {e} <span className="text-xs text-muted">{count(e)}</span>
+            </label>
+          ))}
+        </div>
+      </Field>
+      <Field label="Single clients" hint={`Can see the sheets of ${total} client${total === 1 ? '' : 's'}.`}>
+        <div className="rounded-lg border border-line">
+          <div className="flex items-center gap-2 border-b border-line px-3">
+            <Search size={14} className="text-muted" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a client" className="h-9 flex-1 bg-transparent text-sm outline-none" />
+            <button type="button" className="text-xs text-primary hover:underline" onClick={() => onClients([...new Set([...clients, ...shown.filter((c) => !covered.has(c.name)).map((c) => c.name)])])}>Tick all shown</button>
+            {clients.length > 0 && <button type="button" className="text-xs text-muted hover:underline" onClick={() => onClients([])}>Clear</button>}
+          </div>
+          <div className="max-h-48 overflow-auto py-1">
+            {shown.map((c) => {
+              const viaEnv = covered.has(c.name)
+              return (
+                <label key={c.name} className={cx('flex items-center gap-2 px-3 py-1 text-sm', viaEnv ? 'text-muted' : 'cursor-pointer hover:bg-hover')}>
+                  <input type="checkbox" className="accent-[#1a73e8]" disabled={viaEnv} checked={viaEnv || clients.includes(c.name)} onChange={() => onClients(toggle(clients, c.name))} />
+                  <span className="flex-1 truncate">{c.name}</span>
+                  <span className="text-xs text-faint">{viaEnv ? 'via environment' : c.envs.join(', ')}</span>
+                </label>
+              )
+            })}
+            {!shown.length && <p className="px-3 py-2 text-sm text-faint">No client matches.</p>}
+          </div>
+        </div>
+      </Field>
+    </>
   )
 }
 

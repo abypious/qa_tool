@@ -1,7 +1,7 @@
 import Fastify, { type FastifyReply } from 'fastify'
 import { ConfigError, describeSftpConfig, loadSftpConfig } from './config.ts'
 import { StorageError } from './storage/connect.ts'
-import { SftpFs } from './storage/remoteFs.ts'
+import { SftpFs, type RemoteFs } from './storage/remoteFs.ts'
 import { EXPORT_NAME, ID, IMAGE_FILE, MIME, SheetStore, type Sheet } from './sheets.ts'
 import { ClientStore } from './clients.ts'
 import { LibraryStore } from './library.ts'
@@ -9,6 +9,8 @@ import { cookieOf, readSession, SESSION_COOKIE, sessionCookie, sessionKey, signS
 import { ActivityLog, UsersStore, type Activity, type User } from './users.ts'
 import { allowedOrigins, authUrl, clientSecret, exchangeCode, refreshAccess, TokenStore } from './google.ts'
 import { randomBytes } from 'node:crypto'
+import { CommentStore } from './comments.ts'
+import { forReviewer, reviewerRoute, reviewerScope, reviewerSees } from './access.ts'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -28,30 +30,31 @@ const HINT_COOKIE = 'qa_hint'
  * The API between the web app and the SFTP folder. The browser never sees the SFTP credentials.
  * Used by server/main.ts (local, long-running) and api/index.ts (Vercel, serverless).
  */
-export function buildApp(opts: { serverless?: boolean } = {}) {
+export function buildApp(opts: { serverless?: boolean; /** tests: storage in memory instead of SFTP */ testFs?: RemoteFs } = {}) {
   const serverless = !!opts.serverless
   // Vercel takes at most 4.5 MB per request, so there screenshots and exports travel one piece at a time.
-  const app = Fastify({ bodyLimit: (serverless ? 5 : 80) * 1024 * 1024, logger: { level: 'info' } })
+  const app = Fastify({ bodyLimit: (serverless ? 5 : 80) * 1024 * 1024, logger: opts.testFs ? false : { level: 'info' } })
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body))
 
   let cfg: ReturnType<typeof loadSftpConfig> | undefined
   let configError = ''
   try {
-    cfg = loadSftpConfig()
+    cfg = opts.testFs ? ({ host: 'test', basePath: '/qa' } as ReturnType<typeof loadSftpConfig>) : loadSftpConfig()
   } catch (err) {
     configError = (err as ConfigError).message
     app.log.error(configError)
   }
-  const fs = cfg ? new SftpFs(cfg) : undefined
+  const fs: RemoteFs | undefined = opts.testFs ?? (cfg ? new SftpFs(cfg) : undefined)
   const store = cfg && fs ? new SheetStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const clients = cfg && fs ? new ClientStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const library = cfg && fs ? new LibraryStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const users = cfg && fs ? new UsersStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const activity = cfg && fs ? new ActivityLog(fs, cfg.basePath) : undefined
+  const comments = cfg && fs ? new CommentStore(fs, cfg.basePath) : undefined
   let key: Buffer | undefined
   try { key = sessionKey() } catch (e) { configError ||= (e as Error).message }
   const tokens = fs && cfg && key ? new TokenStore(fs, cfg.basePath, key) : undefined
-  if (cfg) app.log.info(`Storage: ${describeSftpConfig(cfg)}`)
+  if (cfg && !opts.testFs) app.log.info(`Storage: ${describeSftpConfig(cfg)}`)
 
   function fail(reply: FastifyReply, err: unknown) {
     const status = err instanceof StorageError ? ({ NOT_FOUND: 404, CONFLICT: 409, UNREACHABLE: 503, AUTH_FAILED: 503, HOST_KEY_MISMATCH: 503, IO: 502 } as const)[err.code] : 500
@@ -68,6 +71,8 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
     const email = readSession(cookieOf(req.headers.cookie, SESSION_COOKIE), key)
     const user = email ? await users!.find(email).catch(() => undefined) : undefined
     if (!user) return reply.code(401).send({ message: 'Please sign in.', signIn: true })
+    // Client reviewers may only read their client's sheets and comment: everything else is refused here.
+    if (user.role === 'reviewer' && !reviewerRoute(req.method, path)) return reply.code(403).send({ message: 'Reviewers can only read their client’s sheets and comment on them.' })
     req.user = user
   })
 
@@ -83,7 +88,21 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
     if (req.user?.role !== 'admin') { void reply.code(403).send({ message: 'Only admins can do this.' }); return false }
     return true
   }
-  const pub = (u: User) => ({ email: u.email, name: u.name, role: u.role })
+  const pub = (u: User) => ({ email: u.email, name: u.name, role: u.role, ...(u.role === 'reviewer' ? { clients: u.clients ?? [], envs: u.envs ?? [] } : {}) })
+  const isReviewer = (req: { user?: User }) => req.user?.role === 'reviewer'
+  /** A reviewer's clients (named ones + those in their environments), worked out once per request. */
+  const scopes = new WeakMap<object, Promise<Set<string>>>()
+  const scopeOf = (req: { user?: User }) => {
+    let s = scopes.get(req)
+    if (!s) { s = clients!.get().then((l) => reviewerScope(req.user!, l.clients)); scopes.set(req, s) }
+    return s
+  }
+  /** The sheet, if this person may see it (reviewers: only their clients' sheets; others: any). */
+  const visibleMeta = async (req: { user?: User }, id: string) => {
+    const m = await store!.meta(id)
+    return m && (!isReviewer(req) || reviewerSees(await scopeOf(req), m)) ? m : undefined
+  }
+  const sheetName = (m: Sheet) => `STCD_${String(m.interfaceName ?? '')}_${String(m.date ?? '')}`
 
   // ───────── Sign-in ─────────
 
@@ -146,7 +165,8 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
       const who = await verifyGoogleIdToken(t.id_token ?? '')
       const user = await users!.find(who.email)
       if (!user) return reply.header('set-cookie', clear).redirect(backTo('#/', `${who.email} is not on the QA Tool's list of users. Ask an admin to add you.`))
-      if (t.refresh_token) await tokens!.put(user.email, t.refresh_token)
+      // Reviewers never use Drive through the tool: their permission is not kept.
+      if (t.refresh_token && user.role !== 'reviewer') await tokens!.put(user.email, t.refresh_token)
       await users!.touch(user.email)
       await activity!.add(user.email, { action: 'signed in' }).catch(() => undefined)
       return reply
@@ -194,7 +214,8 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
   // ───────── Users (admins manage; everyone gets the names for the owner list) ─────────
 
   app.get('/api/people', async (_req, reply) => {
-    try { return (await users!.get()).users.map((u) => ({ email: u.email, name: u.name })) } catch (e) { return fail(reply, e) }
+    // Client reviewers are not team members: they are not offered as sheet owners.
+    try { return (await users!.get()).users.filter((u) => u.role !== 'reviewer').map((u) => ({ email: u.email, name: u.name })) } catch (e) { return fail(reply, e) }
   })
 
   app.get('/api/users', async (req, reply) => {
@@ -206,14 +227,14 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
     } catch (e) { return fail(reply, e) }
   })
 
-  app.put<{ Body: { email: string; name: string; role: 'admin' | 'member' } }>('/api/users', async (req, reply) => {
+  app.put<{ Body: { email: string; name: string; role: 'admin' | 'member' | 'reviewer'; clients?: string[]; envs?: string[] } }>('/api/users', async (req, reply) => {
     if (!adminOnly(req, reply)) return reply
     const b = req.body
     if (!b || typeof b.email !== 'string' || typeof b.name !== 'string') return reply.code(400).send({ message: 'Give an email and a name.' })
     try {
       const existed = !!(await users!.find(b.email))
       const saved = await users!.upsert(b, req.user!.email)
-      req.activity = { action: existed ? 'updated user' : 'added user', target: `${b.name.trim()} (${b.email.trim().toLowerCase()})${b.role === 'admin' ? ' · admin' : ''}` }
+      req.activity = { action: existed ? 'updated user' : 'added user', target: `${b.name.trim()} (${b.email.trim().toLowerCase()})${b.role === 'admin' ? ' · admin' : b.role === 'reviewer' ? ` · reviewer for ${[...(b.envs ?? []).map((e) => `all ${e}`), ...(b.clients ?? [])].join(', ')}` : ''}` }
       return saved
     } catch (e) { return fail(reply, e) }
   })
@@ -236,16 +257,24 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
 
   app.get('/api/health', async () => ({ storage: `${cfg!.host}:${cfg!.basePath}`, healthy: fs!.healthy, chunked: serverless }))
 
-  app.get('/api/sheets', async (_req, reply) => {
-    try { return await store!.list() } catch (e) { return fail(reply, e) }
+  app.get('/api/sheets', async (req, reply) => {
+    try {
+      const all = await store!.list()
+      if (!isReviewer(req)) return all
+      const scope = await scopeOf(req)
+      return all.filter((s) => reviewerSees(scope, s)).map(forReviewer)
+    } catch (e) { return fail(reply, e) }
   })
 
   app.get<{ Params: { id: string }; Querystring: { images?: string } }>('/api/sheets/:id', async (req, reply) => {
     if (!ID.test(req.params.id)) return reply.code(400).send({ message: 'Bad sheet id.' })
     try {
       // ?images=0: screenshots by file name only; the browser fetches them one by one.
+      // A reviewer asking for another client's sheet is told it is not there.
+      if (isReviewer(req) && !(await visibleMeta(req, req.params.id))) return reply.code(404).send({ message: 'This QA sheet was not found on the server.' })
       const s = req.query.images === '0' ? await store!.meta(req.params.id) : await store!.get(req.params.id)
-      return s ?? reply.code(404).send({ message: 'This QA sheet was not found on the server.' })
+      if (!s) return reply.code(404).send({ message: 'This QA sheet was not found on the server.' })
+      return isReviewer(req) ? forReviewer(s) : s
     } catch (e) { return fail(reply, e) }
   })
 
@@ -253,6 +282,7 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
     const { id, file } = req.params
     if (!ID.test(id) || !IMAGE_FILE.test(file)) return reply.code(400).send({ message: 'Bad screenshot name.' })
     try {
+      if (isReviewer(req) && !(await visibleMeta(req, id))) return reply.code(404).send({ message: 'Not found.' })
       const data = await store!.image(id, file)
       return reply.type(MIME[file.split('.').pop()!]).header('cache-control', 'private, max-age=31536000, immutable').send(data)
     } catch (e) { return fail(reply, e) }
@@ -296,6 +326,53 @@ export function buildApp(opts: { serverless?: boolean } = {}) {
       const path = await store!.saveExportPart(req.params.name, part, parts, req.body)
       if (path) req.activity = { action: 'exported sheet', target: req.params.name }
       return { path }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // ───────── Review comments (client reviewers and the team) ─────────
+
+  app.get<{ Querystring: { sheet?: string } }>('/api/comments', async (req, reply) => {
+    try {
+      const sheet = req.query.sheet
+      if (sheet !== undefined && !ID.test(sheet)) return reply.code(400).send({ message: 'Bad sheet id.' })
+      let ids: Set<string> | null = null
+      if (isReviewer(req)) { const scope = await scopeOf(req); ids = new Set((await store!.list()).filter((s) => reviewerSees(scope, s)).map((s) => s.id)) }
+      return await comments!.list((c) => (!sheet || c.sheetId === sheet) && (!ids || ids.has(c.sheetId)))
+    } catch (e) { return fail(reply, e) }
+  })
+
+  const who = (req: { user?: User }) => ({ email: req.user!.email, name: req.user!.name, reviewer: isReviewer(req) })
+
+  app.post<{ Body: { sheetId?: string; caseId?: string; text?: string } }>('/api/comments', async (req, reply) => {
+    const b = req.body ?? {}
+    if (!ID.test(String(b.sheetId ?? ''))) return reply.code(400).send({ message: 'Bad sheet id.' })
+    try {
+      const m = await visibleMeta(req, b.sheetId!)
+      if (!m) return reply.code(404).send({ message: 'This QA sheet was not found on the server.' })
+      const steps = (m.steps ?? []) as { cases?: { id: string; tcId: string }[] }[]
+      const tc = b.caseId ? steps.flatMap((s) => s.cases ?? []).find((c) => c.id === b.caseId) : undefined
+      if (b.caseId && !tc) return reply.code(400).send({ message: 'That test case is no longer in the sheet.' })
+      const c = await comments!.add({ sheetId: m.id, sheetName: sheetName(m), client: String(m.client ?? ''), caseId: tc?.id, tcId: tc?.tcId, text: String(b.text ?? '') }, who(req))
+      req.activity = { action: 'commented', target: `${sheetName(m)}${tc ? ` · ${tc.tcId}` : ''}`, sheetId: m.id }
+      return c
+    } catch (e) { return fail(reply, e) }
+  })
+
+  app.post<{ Params: { id: string }; Body: { text?: string } }>('/api/comments/:id/replies', async (req, reply) => {
+    try {
+      const c = await comments!.find(req.params.id)
+      if (!c || (isReviewer(req) && !(await visibleMeta(req, c.sheetId)))) return reply.code(404).send({ message: 'That comment is no longer there.' })
+      const saved = await comments!.reply(c.id, String(req.body?.text ?? ''), who(req))
+      req.activity = { action: 'replied to a comment', target: c.sheetName, sheetId: c.sheetId }
+      return saved
+    } catch (e) { return fail(reply, e) }
+  })
+
+  app.patch<{ Params: { id: string }; Body: { resolved?: boolean } }>('/api/comments/:id', async (req, reply) => {
+    try {
+      const c = await comments!.setResolved(req.params.id, !!req.body?.resolved, who(req))
+      req.activity = { action: req.body?.resolved ? 'resolved a comment' : 'reopened a comment', target: c.sheetName, sheetId: c.sheetId }
+      return c
     } catch (e) { return fail(reply, e) }
   })
 

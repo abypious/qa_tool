@@ -7,7 +7,9 @@ import { FLOWS } from '../lib/detect.ts'
 import { applyLinks, importQaWorkbook, type ImportedSheet } from '../lib/importXlsx.ts'
 import { readImage } from '../lib/images.ts'
 import { presetById } from '../lib/library.ts'
-import { loadClients } from '../lib/clients.ts'
+import { loadClients, type Client } from '../lib/clients.ts'
+import { snapClient } from '../lib/issues.ts'
+import { ClientHint } from '../components/ClientHint.tsx'
 import { getDoc, listDocs, saveDoc } from '../lib/store.ts'
 import { identical, sameQa } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
@@ -33,9 +35,10 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
   const [error, setError] = useState<string>()
   const [over, setOver] = useState(false)
   const [known, setKnown] = useState<string[]>([])
+  const [clientList, setClientList] = useState<Client[]>([])
   const fileRef = useRef<HTMLInputElement>(null)
 
-  useEffect(() => { loadClients().then((l) => setKnown(l.clients.map((c) => c.name).sort((a, b) => a.localeCompare(b))), () => undefined) }, [])
+  useEffect(() => { loadClients().then((l) => { setClientList(l.clients); setKnown(l.clients.map((c) => c.name).sort((a, b) => a.localeCompare(b))) }, () => undefined) }, [])
   useEffect(() => { if (initialFile) void read(initialFile) }, [initialFile]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const read = async (file: File) => {
@@ -82,7 +85,8 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
       }
       const now = new Date().toISOString()
       const doc: QaDoc = {
-        id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: normalizeName(name).name, flow, owner,
+        // "JK cement" from the sheet is filed under the client list's "JK Cements".
+        id: uid(), ticketNo: ticketNo.trim(), client: snapClient(client, clientList), interfaceName: normalizeName(name).name, flow, owner,
         date: today(), ticketNotes: '', steps, evidence, createdAt: now, updatedAt: now,
       }
       // Already in the tool? Identical → just open it; different → let the user resolve it.
@@ -177,6 +181,7 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
               </Field>
               <Field label="Owner"><OwnerSelect value={owner} onChange={setOwner} /></Field>
             </div>
+            <ClientHint client={client} interfaceName={normalizeName(name).name} clients={clientList} onUse={setClient} />
             <div className="grid grid-cols-[minmax(0,1fr)_11rem] gap-3">
               <Field label="Interface name" hint={`Saved as STCD_${normalizeName(name).name || '…'}_${today()}`}><input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></Field>
               <Field label="Flow">
@@ -246,3 +251,4 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
     </Dialog>
   )
 }
+

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, Building2, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
+import { BookOpen, Building2, MessageSquare, ShieldAlert, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
 import { cx, Dialog, Button, IconButton, SkeletonRows, SortTh, sortRows, Toast, useSort } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
@@ -7,15 +7,18 @@ import { LibraryView } from './LibraryView.tsx'
 import { ClientsView } from './ClientsView.tsx'
 import { UsersView } from './UsersView.tsx'
 import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
-import { cachedDocs, deleteDoc, getDoc, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
-import { duplicateGroups, identical, keeperOf, maybeIdentical } from '../lib/dupes.ts'
-import { ConflictDialog } from '../components/ConflictDialog.tsx'
+import { cachedDocs, deleteDoc, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
+import { findIssues } from '../lib/issues.ts'
+import { ignoredIssues, scanDuplicates } from '../lib/resolver.ts'
+import { loadClients, type Client } from '../lib/clients.ts'
+import { ResolverView } from './ResolverView.tsx'
+import { listComments } from '../lib/comments.ts'
 import { driveConfigured } from '../lib/drive.ts'
 // Loaded when used: it brings the Excel reader (ExcelJS), which the list does not need.
 const ImportDialog = lazy(() => import('./ImportDialog.tsx').then((m) => ({ default: m.ImportDialog })))
 import { ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
 
-export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users'; initialClient?: string }) {
+export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users' | 'resolve'; initialClient?: string }) {
   const me = useMe()!
   const ownerNames = useOwnerNames()
   // The list from last time shows at once; the fresh one replaces it when it arrives.
@@ -36,53 +39,26 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [localCount, setLocalCount] = useState(0)
   const [moving, setMoving] = useState(false)
 
-  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); void scanDupes(d) }, (e: Error) => { setDocs((x) => x ?? []); setError(e.message) }).finally(() => setRefreshing(false))
+  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); if (view !== 'resolve') void scanDupes(d) }, (e: Error) => { setDocs((x) => x ?? []); setError(e.message) }).finally(() => setRefreshing(false))
 
-  // Same QA saved twice: identical copies are reduced to one; different ones wait for the user to resolve them.
-  const [dupes, setDupes] = useState<{ a: QaDoc; b: QaDoc }[]>([])
-  const [resolving, setResolving] = useState<{ a: QaDoc; b: QaDoc } | null>(null)
-  const [resolveBusy, setResolveBusy] = useState(false)
-  // Both copies with their screenshots (the list has only the text), loaded when Resolve is clicked.
-  const [opening, setOpening] = useState('')
-  const openResolve = async (a: QaDoc, b: QaDoc) => {
-    setOpening(a.id + b.id)
-    try {
-      const [fa, fb] = await Promise.all([getDoc(a.id), getDoc(b.id)])
-      if (!fa || !fb) { setToast('One of the copies is no longer there.'); setDupes((x) => x.filter((p) => p.b.id !== b.id)); return }
-      setResolving({ a: fa, b: fb })
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setOpening('')
-    }
-  }
-  const DISMISSED = 'qa:duplicates-kept'
-  const pairKey = (x: QaDoc, y: QaDoc) => [x.id, y.id].sort().join('+')
+  // Things to resolve (duplicate sheets, client names, repeated IDs): counted here, fixed on the Resolver page.
+  const [pairs, setPairs] = useState(0)
+  const [openComments, setOpenComments] = useState(0)
+  useEffect(() => { listComments().then((l) => setOpenComments(l.filter((c) => !c.resolved).length), () => undefined) }, [view])
+  const [clientList, setClientList] = useState<Client[] | null>(null)
+  const [ignoreTick, setIgnoreTick] = useState(0)
   const scanDupes = async (list: QaDoc[]) => {
-    const groups = duplicateGroups(list)
-    if (!groups.length) return setDupes([])
-    const kept = new Set<string>(JSON.parse(localStorage.getItem(DISMISSED) ?? '[]') as string[])
-    const pending: { a: QaDoc; b: QaDoc }[] = []
-    let removed = 0
-    for (const g of groups) {
-      const keep = keeperOf(g)
-      for (const d of g) {
-        if (d.id === keep.id || kept.has(pairKey(keep, d))) continue
-        // The list already has the text: copies that differ there are shown at once, without downloading
-        // screenshots. Only copies that look the same have their screenshots compared.
-        if (!maybeIdentical(keep, d)) { pending.push({ a: keep, b: d }); setDupes([...pending]); continue }
-        const [fa, fd] = await Promise.all([getDoc(keep.id), getDoc(d.id)].map((p) => p.catch(() => undefined)))
-        if (!fa || !fd) continue
-        if (identical(fa, fd)) { await deleteDoc(d.id); removed++ }
-        else { pending.push({ a: keep, b: d }); setDupes([...pending]) }
-      }
-    }
-    setDupes(pending)
+    const { removed } = await scanDuplicates(list, (p) => setPairs(p.length))
     if (removed) {
       setToast(`Found ${removed} identical duplicate${removed === 1 ? '' : 's'} — kept one copy of each.`)
       setDocs(await listDocs())
     }
   }
+  const toResolve = useMemo(
+    () => pairs + (docs && clientList ? findIssues(docs, clientList, ignoredIssues()).length : 0),
+    [pairs, docs, clientList, ignoreTick], // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  useEffect(() => { loadClients().then((l) => setClientList(l.clients), () => setClientList([])) }, [view])
   useEffect(() => {
     load()
     storageInfo().then((s) => setStorage(s.storage), () => setStorage(null))
@@ -151,6 +127,10 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
           <NavItem active={view === 'clients'} icon={<Building2 size={18} />} onClick={() => go({ page: 'clients' })}>Client list</NavItem>
           <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>{me.role === 'admin' ? 'Users' : 'My activity'}</NavItem>
+          <NavItem active={view === 'resolve'} icon={<ShieldAlert size={18} />} onClick={() => go({ page: 'resolve' })}>
+            Resolver
+            {toResolve + openComments > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white">{toResolve + openComments}</span>}
+          </NavItem>
         </nav>
         <div className="mt-auto flex items-center gap-2.5 rounded-2xl px-3 py-2" title={me.email}>
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#e8f0fe] text-xs font-medium text-[#1967d2]">{me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</span>
@@ -175,6 +155,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
           <LibraryView />
         ) : view === 'users' ? (
           <UsersView />
+        ) : view === 'resolve' ? (
+          <ResolverView onChanged={() => { setIgnoreTick((n) => n + 1); void listDocs().then(setDocs, () => undefined); loadClients().then((l) => setClientList(l.clients), () => undefined) }} onPairs={setPairs} onOpenComments={setOpenComments} />
         ) : view === 'clients' ? (
           <ClientsView onOpenSheets={(c) => go({ page: 'home', client: c })} />
         ) : (
@@ -200,13 +182,20 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
               {/* The list from last time is showing: a thin moving line until the fresh one is in. */}
               {refreshing && docs && <div aria-label="Updating the list" className="mb-1 h-0.5 overflow-hidden rounded-full bg-primary-soft"><div className="h-full w-1/3 animate-[qa-slide_1.1s_ease-in-out_infinite] rounded-full bg-primary" /></div>}
               {error && <p className="m-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
-              {dupes.map(({ a, b }) => (
-                <div key={a.id + b.id} className="m-4 flex items-center gap-3 rounded-2xl bg-part-soft/70 p-4 text-sm">
-                  <Copy size={20} className="shrink-0 text-part" />
-                  <span className="flex-1"><b>{sheetFileName(a)}</b> is saved twice, and the two copies are different.</span>
-                  <Button variant="primary" disabled={opening === a.id + b.id} onClick={() => void openResolve(a, b)}>{opening === a.id + b.id ? 'Loading both copies…' : 'Resolve'}</Button>
+              {openComments > 0 && (
+                <div className="m-4 flex items-center gap-3 rounded-2xl bg-primary-soft/50 p-4 text-sm">
+                  <MessageSquare size={20} className="shrink-0 text-primary" />
+                  <span className="flex-1">{openComments} open review comment{openComments === 1 ? '' : 's'} on sheets.</span>
+                  <Button variant="primary" onClick={() => { location.hash = '#/resolve?tab=comments' }}>Read comments</Button>
                 </div>
-              ))}
+              )}
+              {toResolve > 0 && (
+                <div className="m-4 flex items-center gap-3 rounded-2xl bg-part-soft/70 p-4 text-sm">
+                  <ShieldAlert size={20} className="shrink-0 text-part" />
+                  <span className="flex-1">{toResolve} thing{toResolve === 1 ? ' needs' : 's need'} a look: duplicate sheets, client names or test case IDs.</span>
+                  <Button variant="primary" onClick={() => go({ page: 'resolve' })}>Open Resolver</Button>
+                </div>
+              )}
               {localCount > 0 && (
                 <div className="m-4 flex items-center gap-3 rounded-2xl bg-primary-soft/50 p-4 text-sm">
                   <CloudUpload size={20} className="shrink-0 text-primary" />
@@ -283,40 +272,6 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
 
       {creating && <NewQaDialog clients={clients} existing={docs ?? []} onClose={() => setCreating(false)} />}
       {importing && <Suspense fallback={null}><ImportDialog initialFile={importing.file} onClose={() => setImporting(null)} /></Suspense>}
-      {resolving && (
-        <ConflictDialog
-          title="Two versions of the same QA sheet"
-          a={resolving.a}
-          b={resolving.b}
-          aLabel={resolving.a.createdAt <= resolving.b.createdAt ? 'First copy' : 'Kept copy'}
-          bLabel={resolving.a.createdAt <= resolving.b.createdAt ? 'Second copy' : 'Other copy'}
-          busy={resolveBusy}
-          onCancel={() => setResolving(null)}
-          onResolve={async (r) => {
-            const { a, b } = resolving
-            setResolveBusy(true)
-            try {
-              if (r.kind === 'merge') {
-                await saveDoc(r.doc)
-                await deleteDoc(b.id)
-                setToast(`Merged into one sheet: ${sheetFileName(r.doc)}`)
-              } else {
-                const kept = new Set<string>(JSON.parse(localStorage.getItem(DISMISSED) ?? '[]') as string[])
-                kept.add(pairKey(a, b))
-                localStorage.setItem(DISMISSED, JSON.stringify([...kept]))
-                setToast('Kept both sheets.')
-              }
-              setDupes((x) => x.filter((p) => p.b.id !== b.id))
-              setResolving(null)
-              setDocs(await listDocs())
-            } catch (e) {
-              setError((e as Error).message)
-            } finally {
-              setResolveBusy(false)
-            }
-          }}
-        />
-      )}
       {confirmDelete && (
         <Dialog
           title="Delete QA sheet?"

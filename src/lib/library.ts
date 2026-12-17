@@ -32,7 +32,7 @@ export const BIZOM_INVALID_LOGIN = `<?xml version="1.0" encoding="UTF-8"?>
     <Token/>
 </Response>`
 
-export type PresetGroup = 'Authentication' | 'Source' | 'Destination' | 'Checks'
+export type PresetGroup = 'Authentication' | 'Source' | 'Destination' | 'Checks' | 'Other'
 export type ApiLabel = 'API URL' | 'SFTP connection' | 'DB connection' | ''
 export const API_LABELS: { value: ApiLabel; label: string }[] = [
   { value: 'API URL', label: 'API URL' },
@@ -306,6 +306,34 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
     // Has its own step number in the sheets ("3 / Subloop"), unlike the other checks.
     numbered: true,
   },
+  {
+    id: 'graalvm',
+    name: 'GraalVM',
+    title: 'GraalVM',
+    group: 'Other',
+    description: 'GraalVM script of the job (transformation / custom logic) runs and gives the expected output',
+    apiLabel: '',
+    cases: [
+      { tcId: 'TC_GVM_001', input: '', expected: 'GraalVM script is executed without errors', testType: 'Positive' },
+      { tcId: 'TC_GVM_002', input: '', expected: 'GraalVM script output is as expected', testType: 'Validation' },
+    ],
+    extras: [],
+    numbered: true,
+  },
+  {
+    id: 'global-variable',
+    name: 'Global Variable',
+    title: 'Global Variable',
+    group: 'Other',
+    description: 'Global variables of the job (e.g. last run time) are read and updated correctly',
+    apiLabel: '',
+    cases: [
+      { tcId: 'TC_GV_001', input: '', expected: 'Global variable is read correctly', testType: 'Validation' },
+      { tcId: 'TC_GV_002', input: '', expected: 'Global variable is updated after the run', testType: 'Validation' },
+    ],
+    extras: [],
+    numbered: true,
+  },
 ]
 
 /** Standard steps: fixed, never edited. */
@@ -396,7 +424,7 @@ export const TEAM_START: Preset[] = ([
   },
 ] as Preset[]).map((p) => ({ ...p, owner: DEFAULT_OWNER, updatedAt: '2026-12-16T00:00:00.000Z' }))
 
-export const GROUPS: PresetGroup[] = ['Authentication', 'Source', 'Destination', 'Checks']
+export const GROUPS: PresetGroup[] = ['Authentication', 'Source', 'Destination', 'Checks', 'Other']
 
 // ───────────── The shared library (standard + team entries) ─────────────
 

@@ -5,7 +5,9 @@ import { go } from '../App.tsx'
 import { Button, Dialog, Field, inputCls, AutoText, OwnerSelect } from '../components/ui.tsx'
 import { describe, detectInterface, FLOWS, presetsForFlow } from '../lib/detect.ts'
 import { baseTcId, presetById, stepFromPreset, tagApiCases, uniqueTcIds, useLibrary } from '../lib/library.ts'
-import { loadClients } from '../lib/clients.ts'
+import { loadClients, type Client } from '../lib/clients.ts'
+import { ClientHint } from '../components/ClientHint.tsx'
+import { snapClient } from '../lib/issues.ts'
 import { saveDoc } from '../lib/store.ts'
 import { sheetFileName, today, uid, type QaDoc, type Step } from '../lib/types.ts'
 import { dupKey } from '../lib/dupes.ts'
@@ -29,8 +31,9 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [known, setKnown] = useState<string[]>(clients)
+  const [clientList, setClientList] = useState<Client[]>([])
   useEffect(() => {
-    loadClients().then((l) => setKnown([...new Set([...l.clients.filter((c) => c.status !== 'Stopped').map((c) => c.name), ...clients])].sort((a, b) => a.localeCompare(b))), () => undefined)
+    loadClients().then((l) => (setClientList(l.clients), setKnown([...new Set([...l.clients.filter((c) => c.status !== 'Stopped').map((c) => c.name), ...clients])].sort((a, b) => a.localeCompare(b)))), () => undefined)
   }, [clients])
 
   const { name, date } = normalizeName(rawName)
@@ -51,7 +54,7 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
         return tagApiCases(s)
       }).reduce<Step[]>((done, s) => [...done, uniqueTcIds(s, done.flatMap((x) => x.cases.map((c) => c.tcId)))], []) // no number twice
       const now = new Date().toISOString()
-      const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: client.trim(), interfaceName: name, flow, owner, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
+      const doc: QaDoc = { id: uid(), ticketNo: ticketNo.trim(), client: snapClient(client, clientList), interfaceName: name, flow, owner, date: date ?? today(), ticketNotes: notes, steps, evidence: [], createdAt: now, updatedAt: now }
       await saveDoc(doc)
       go({ page: 'qa', id: doc.id })
     } catch (e) {
@@ -82,6 +85,7 @@ export function NewQaDialog({ clients, existing = [], onClose }: { clients: stri
           </Field>
           <Field label="Owner"><OwnerSelect value={owner} onChange={setOwner} /></Field>
         </div>
+        <ClientHint client={client} interfaceName={name} clients={clientList} onUse={setClient} />
         <Field label="Interface name" hint="You can paste the full file name too (STCD_…_Dev_11-12-2026.xlsx).">
           <input className={inputCls} value={rawName} onChange={(e) => setRawName(e.target.value)} placeholder="Calls_Report_19833_To_UltraTech_DataLake_File_Dev" />
         </Field>

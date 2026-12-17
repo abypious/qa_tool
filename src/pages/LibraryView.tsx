@@ -135,7 +135,7 @@ function PresetCard({ p, onEdit, onCopy, onRemove }: { p: Preset; onEdit: () => 
 interface Row extends CaseTemplate { key: string; optional: boolean }
 
 const prefixFor = (group: PresetGroup, apiLabel: ApiLabel) =>
-  group === 'Checks' ? 'TC_REQ_' : apiLabel === 'SFTP connection' ? 'TC_SFTP_' : apiLabel === 'DB connection' ? 'TC_DB_' : 'TC_API_'
+  group === 'Checks' ? 'TC_REQ_' : group === 'Other' ? 'TC_OTH_' : apiLabel === 'SFTP connection' ? 'TC_SFTP_' : apiLabel === 'DB connection' ? 'TC_DB_' : 'TC_API_'
 
 /** "TC_CL_API_007" → "TC_CL_API_" */
 const prefixOf = (tcId: string) => tcId.replace(/\d+$/, '')

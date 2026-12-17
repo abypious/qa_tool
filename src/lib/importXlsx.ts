@@ -96,11 +96,13 @@ export function splitStepLabel(label: string): string {
  * Which check a test case belongs to, when it is one: mapping, job settings or subloop. Known by its
  * TC ID (TC_MAP_…, TC_JOB_…, TC_SUB_…), or for a case without such an ID, by what it says.
  */
-export function checkOf(row: Pick<Row, 'tcId' | 'input' | 'expected'>): 'mapping' | 'job' | 'subloop' | undefined {
+export function checkOf(row: Pick<Row, 'tcId' | 'input' | 'expected'>): 'mapping' | 'job' | 'subloop' | 'graalvm' | 'global-variable' | undefined {
   const id = row.tcId.trim().toUpperCase()
   if (/^TC_MAP_/.test(id)) return 'mapping'
   if (/^TC_JOB_/.test(id)) return 'job'
   if (/^TC_SUB_/.test(id)) return 'subloop'
+  if (/^TC_GVM_/.test(id)) return 'graalvm'
+  if (/^TC_GV_/.test(id)) return 'global-variable'
   if (/^TC_[A-Z]+_/.test(id)) return undefined // another family (API, SFTP, DB…): stays in its step
   const text = `${row.input} ${row.expected}`.toLowerCase()
   if (/\bmapping is (done|correct)|\bfield mapping\b/.test(text)) return 'mapping'
@@ -115,13 +117,13 @@ export function checkOf(row: Pick<Row, 'tcId' | 'input' | 'expected'>): 'mapping
 export function splitChecks<G extends { label: string; apiUsed: string; rows: Pick<Row, 'tcId' | 'input' | 'expected'>[]; preset?: string }>(groups: G[]): void {
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i]!
-    const own = /sub\s*-?loop|mapping|\bjob\b|schedul/i.test(g.label) // already a check step: leave it
+    const own = /sub\s*-?loop|mapping|\bjob\b|schedul|graal|global\s*var/i.test(g.label) // already a check step: leave it
     if (own || g.preset) continue
     const kinds = g.rows.map(checkOf)
     if (kinds.every((k) => k && k === kinds[0])) { g.preset = kinds[0]; continue } // the whole step is that check
     if (!kinds.some(Boolean)) continue
     const extra: G[] = []
-    for (const kind of ['mapping', 'subloop', 'job'] as const) {
+    for (const kind of ['mapping', 'subloop', 'job', 'graalvm', 'global-variable'] as const) {
       const rows = g.rows.filter((_, j) => kinds[j] === kind)
       if (rows.length) extra.push({ ...g, label: '', apiUsed: '', rows, preset: kind })
     }
@@ -140,6 +142,8 @@ export function guessPreset(title: string, cases: Pick<Row, 'tcId' | 'input' | '
   const exact = allPresets().find((p) => p.title.toLowerCase() === label)
 
   if (/sub\s*-?loop/.test(label)) return 'subloop'
+  if (/graal|\bgvm\b/.test(label) || /\btc_gvm_/.test(text)) return 'graalvm'
+  if (/global\s*var/.test(label) || /\btc_gv_/.test(text)) return 'global-variable'
   if (/mapping/.test(label)) return 'mapping'
   if (/requirement|business rule/.test(label)) return 'requirement'
   if (/\bjob\b|schedul/.test(label)) return 'job'
