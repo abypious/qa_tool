@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Copy, CopyPlus, EyeOff, GripVertical, ImagePlus, Image as ImageIcon, Link2, MoreVertical, MoveRight, ShieldAlert, Trash2, X } from 'lucide-react'
-import { AutoText, cx, Field, IconButton, STATUS_STYLE } from './ui.tsx'
+import { AutoText, cx, Field, IconButton, Skeleton, STATUS_STYLE } from './ui.tsx'
 import { imagesFrom } from '../lib/images.ts'
 import { hasSecrets, maskSecrets } from '../lib/mask.ts'
 import { STATUSES, TEST_TYPES, type Evidence, type Status, type TestCase } from '../lib/types.ts'
@@ -164,8 +164,10 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
             <div className="flex flex-wrap gap-2">
               {images.map((img) => (
                 <div key={img.id} className="group relative h-32 w-48 overflow-hidden rounded-lg border border-line bg-white">
-                  <button onClick={() => onViewImage(img)} className="h-full w-full"><img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover object-top" /></button>
-                  <span className="absolute top-1 left-1 hidden gap-1 group-hover:flex">
+                  {img.dataUrl
+                    ? <button onClick={() => onViewImage(img)} className="h-full w-full"><img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover object-top" /></button>
+                    : <Skeleton className="h-full w-full rounded-none" />}
+                  <span className={cx('absolute top-1 left-1 hidden gap-1', img.dataUrl && 'group-hover:flex')}>
                     <button onClick={() => onMaskImage(img)} aria-label="Hide secrets in screenshot" title="Hide secrets" className="flex h-6 items-center gap-1 rounded-full bg-black/60 px-2 text-[11px] text-white"><EyeOff size={12} /> Hide</button>
                     <button onClick={() => onLinkImage(img)} aria-label="Use for other test cases" title="Use this screenshot for other test cases too" className="flex h-6 items-center gap-1 rounded-full bg-black/60 px-2 text-[11px] text-white"><Link2 size={12} /> Link</button>
                   </span>

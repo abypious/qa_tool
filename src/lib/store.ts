@@ -67,6 +67,25 @@ async function downloadImage(docId: string, e: Evidence): Promise<Evidence> {
   return { ...e, dataUrl }
 }
 
+/** Downloads the screenshots still without a picture, a few at a time, handing over each as it arrives. */
+export async function loadImages(docId: string, evidence: Evidence[], onImage: (e: Evidence) => void): Promise<void> {
+  await pool(evidence.filter((e) => !e.dataUrl && e.file), 6, async (e) => {
+    const got = await downloadImage(docId, e).catch(() => e)
+    onImage(got)
+  })
+}
+
+/** Last sheet list seen in this browser: shown at once next time while the fresh one loads. */
+const LIST_CACHE = 'qa.sheetList'
+export function cachedDocs(): QaDoc[] | null {
+  try { return JSON.parse(localStorage.getItem(LIST_CACHE) ?? 'null') as QaDoc[] | null } catch { return null }
+}
+export async function listDocsFresh(): Promise<QaDoc[]> {
+  const list = await listDocs()
+  try { localStorage.setItem(LIST_CACHE, JSON.stringify(list)) } catch { /* full: just not cached */ }
+  return list
+}
+
 /** Saves run one after another, so an older save can never overwrite a newer one. */
 let queue: Promise<unknown> = Promise.resolve()
 export function saveDoc(doc: QaDoc): Promise<void> {
@@ -119,12 +138,16 @@ export function backupSync(doc: QaDoc) {
   }
 }
 
-export async function getDoc(id: string): Promise<QaDoc | undefined> {
+/**
+ * A QA sheet with its screenshots. lazyImages: comes back as soon as the text is there; the screenshots
+ * have no picture yet (dataUrl '') and come in with loadImages, so the sheet opens without waiting for them.
+ */
+export async function getDoc(id: string, opts: { lazyImages?: boolean } = {}): Promise<QaDoc | undefined> {
   let doc: QaDoc | undefined
   try {
     doc = await api<QaDoc>(`/sheets/${id}?images=0`)
     const meta = doc
-    doc = { ...meta, evidence: await pool(meta.evidence, 6, (e) => downloadImage(id, e)) }
+    if (!opts.lazyImages) doc = { ...meta, evidence: await pool(meta.evidence, 6, (e) => downloadImage(id, e)) }
   } catch (e) {
     if (!/not found/i.test((e as Error).message)) throw e
   }

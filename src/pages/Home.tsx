@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BookOpen, Building2, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
-import { cx, Dialog, Button, IconButton, Toast } from '../components/ui.tsx'
+import { cx, Dialog, Button, IconButton, SkeletonRows, SortTh, sortRows, Toast, useSort } from '../components/ui.tsx'
 import { NewQaDialog } from './NewQaDialog.tsx'
 import { LibraryView } from './LibraryView.tsx'
 import { ClientsView } from './ClientsView.tsx'
 import { UsersView } from './UsersView.tsx'
 import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
-import { deleteDoc, getDoc, listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
+import { cachedDocs, deleteDoc, getDoc, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
 import { duplicateGroups, identical, keeperOf } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { driveConfigured } from '../lib/drive.ts'
@@ -18,7 +18,9 @@ import { ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '..
 export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users'; initialClient?: string }) {
   const me = useMe()!
   const ownerNames = useOwnerNames()
-  const [docs, setDocs] = useState<QaDoc[] | null>(null)
+  // The list from last time shows at once; the fresh one replaces it when it arrives.
+  const [docs, setDocs] = useState<QaDoc[] | null>(cachedDocs)
+  const [refreshing, setRefreshing] = useState(true)
   const [error, setError] = useState<string>()
   const [creating, setCreating] = useState(false)
   const [importing, setImporting] = useState<{ file?: File } | null>(null)
@@ -34,7 +36,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [localCount, setLocalCount] = useState(0)
   const [moving, setMoving] = useState(false)
 
-  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); void scanDupes(d) }, (e: Error) => { setDocs([]); setError(e.message) })
+  const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); void scanDupes(d) }, (e: Error) => { setDocs((x) => x ?? []); setError(e.message) }).finally(() => setRefreshing(false))
 
   // Same QA saved twice: identical copies are reduced to one; different ones wait for the user to resolve them.
   const [dupes, setDupes] = useState<{ a: QaDoc; b: QaDoc }[]>([])
@@ -90,9 +92,19 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   }, [menu])
 
   const clients = useMemo(() => [...new Set((docs ?? []).map((d) => d.client).filter(Boolean))].sort(), [docs])
-  const shown = (docs ?? []).filter((d) => {
+  // Newest first until a column name is clicked.
+  const [sort, onSort] = useSort('sheets', { key: 'modified', dir: 'desc' })
+  const shown = sortRows((docs ?? []).filter((d) => {
     const hay = `${sheetFileName(d)} ${d.client} ${d.ticketNo} ${ownerOf(d)}`.toLowerCase()
     return (!q || hay.includes(q.toLowerCase())) && (!flow || d.flow === flow) && (!client || d.client === client) && (!owner || ownerOf(d) === owner)
+  }), sort, (d, k) => {
+    if (k === 'name') return sheetFileName(d)
+    if (k === 'client') return d.client
+    if (k === 'ticket') { const t = d.ticketNo.trim().replace(/^#/, ''); return /^\d+$/.test(t) ? Number(t) : t }
+    if (k === 'owner') return ownerOf(d)
+    if (k === 'flow') return d.flow
+    if (k === 'progress') { const p = progress(d); const all = p.passed + p.partial + p.failed + p.open; return all ? (p.passed + p.partial + p.failed) / all : 0 }
+    return d.updatedAt
   })
 
   const duplicate = async (d: QaDoc) => {
@@ -168,6 +180,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
               onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
               onDrop={(e) => { const f = e.dataTransfer.files[0]; if (f && /\.xlsx$/i.test(f.name)) { e.preventDefault(); setImporting({ file: f }) } }}
             >
+              {/* The list from last time is showing: a thin moving line until the fresh one is in. */}
+              {refreshing && docs && <div aria-label="Updating the list" className="mb-1 h-0.5 overflow-hidden rounded-full bg-primary-soft"><div className="h-full w-1/3 animate-[qa-slide_1.1s_ease-in-out_infinite] rounded-full bg-primary" /></div>}
               {error && <p className="m-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
               {dupes.map(({ a, b }) => (
                 <div key={a.id + b.id} className="m-4 flex items-center gap-3 rounded-2xl bg-part-soft/70 p-4 text-sm">
@@ -183,7 +197,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                   <Button variant="primary" disabled={moving} onClick={moveLocal}>{moving ? 'Moving…' : 'Move to server'}</Button>
                 </div>
               )}
-              {docs && !docs.length ? (
+              {!docs ? <SkeletonRows /> : docs && !docs.length ? (
                 <div className="mx-auto mt-16 max-w-md text-center">
                   <FileSpreadsheet size={56} className="mx-auto text-primary" strokeWidth={1.2} />
                   <h2 className="mt-4 text-lg">No QA sheets yet</h2>
@@ -194,16 +208,16 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                   </div>
                 </div>
               ) : (
-                <table className="w-full table-fixed text-left">
+                <table className="w-full min-w-[960px] table-fixed text-left">
                   <thead>
                     <tr className="border-b border-line text-sm text-ink">
-                      <th className="w-[42%] px-4 py-3 font-medium">Name</th>
-                      <th className="px-3 py-3 font-medium">Client</th>
-                      <th className="w-24 px-3 py-3 font-medium">Ticket</th>
-                      <th className="w-36 px-3 py-3 font-medium">Owner</th>
-                      <th className="w-28 px-3 py-3 font-medium">Flow</th>
-                      <th className="w-44 px-3 py-3 font-medium">Progress</th>
-                      <th className="w-44 px-3 py-3 font-medium">Modified</th>
+                      <SortTh label="Name" k="name" sort={sort} onSort={onSort} className="px-4 py-3" />
+                      <SortTh label="Client" k="client" sort={sort} onSort={onSort} className="w-[15%] px-3 py-3" />
+                      <SortTh label="Ticket" k="ticket" sort={sort} onSort={onSort} className="w-24 px-3 py-3" />
+                      <SortTh label="Owner" k="owner" sort={sort} onSort={onSort} className="w-32 px-3 py-3" />
+                      <SortTh label="Flow" k="flow" sort={sort} onSort={onSort} className="w-28 px-3 py-3" />
+                      <SortTh label="Progress" k="progress" sort={sort} onSort={onSort} firstDir="desc" className="w-36 px-3 py-3" />
+                      <SortTh label="Modified" k="modified" sort={sort} onSort={onSort} firstDir="desc" className="w-36 px-3 py-3" />
                       <th className="w-12" />
                     </tr>
                   </thead>

@@ -3,7 +3,7 @@ import { AlertCircle, ArrowLeft, Check, ChevronDown, CloudUpload, Download, Exte
 import { go } from '../App.tsx'
 import { LibraryPanel, DND_PRESET, DND_STEP } from '../components/LibraryPanel.tsx'
 import { StepCard, type StepActions } from '../components/StepCard.tsx'
-import { AutoText, Button, cx, Dialog, Field, inputCls, Toast, OwnerSelect } from '../components/ui.tsx'
+import { AutoText, BuilderSkeleton, Button, cx, Dialog, Field, inputCls, Toast, OwnerSelect } from '../components/ui.tsx'
 import { SheetEditor } from './SheetEditor.tsx'
 import { takeNotice } from '../lib/notice.ts'
 import { copyCase, findCase, moveCase, removeCase, removeImage } from '../lib/docOps.ts'
@@ -16,7 +16,7 @@ import { imagesFrom, readImage } from '../lib/images.ts'
 import { STAGE, stageOf } from '../lib/stage.ts'
 import { PresetIcon } from '../components/PresetIcon.tsx'
 import { apiSide, presetById, sideTcId, stepFromPreset, tagApiCases, useLibrary } from '../lib/library.ts'
-import { backupSync, getDoc, saveDoc, saveExport } from '../lib/store.ts'
+import { backupSync, getDoc, loadImages, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
 type SaveState = 'saved' | 'saving' | 'error'
@@ -47,8 +47,24 @@ export function Builder({ id }: { id: string }) {
 
   // Load
   useEffect(() => {
-    getDoc(id).then((d) => { setDoc(d ?? null); setShowNotes(!!d?.ticketNotes); const n = takeNotice(); if (n) setToast(n) }, (e: Error) => setError(e.message))
+    let live = true
+    // The text first; the screenshots fill in as they arrive (grey boxes until then).
+    getDoc(id, { lazyImages: true }).then((d) => {
+      if (!live) return
+      setDoc(d ?? null); setShowNotes(!!d?.ticketNotes); const n = takeNotice(); if (n) setToast(n)
+      if (!d) return
+      lastSaved.current = saveSig(d)
+      const waiting = d.evidence.filter((e) => !e.dataUrl && e.file).length
+      setImagesLeft(waiting)
+      if (waiting) void loadImages(id, d.evidence, (img) => {
+        if (!live) return
+        setImagesLeft((n) => Math.max(0, n - 1))
+        if (img.dataUrl) setDoc((cur) => cur && { ...cur, evidence: cur.evidence.map((x) => (x.id === img.id && !x.dataUrl ? { ...x, dataUrl: img.dataUrl } : x)) })
+      })
+    }, (e: Error) => setError(e.message))
+    return () => { live = false }
   }, [id])
+  const [imagesLeft, setImagesLeft] = useState(0)
 
   // Autosave (debounced), flushed right away when leaving the page or closing the tab.
   const pending = useRef<QaDoc | null>(null)
@@ -70,9 +86,14 @@ export function Builder({ id }: { id: string }) {
   const flushRef = useRef(flush)
   flushRef.current = flush
   useEffect(() => () => clearTimeout(retry.current), [])
+  // Only real changes are saved (a screenshot arriving from the server is not one).
+  const lastSaved = useRef('')
   useEffect(() => {
     if (!doc) return
     if (!loaded.current) { loaded.current = true; return }
+    const sig = saveSig(doc)
+    if (sig === lastSaved.current) return
+    lastSaved.current = sig
     pending.current = doc
     setSaveState('saving')
     const t = setTimeout(flush, 400)
@@ -166,7 +187,7 @@ export function Builder({ id }: { id: string }) {
   const stepList = useMemo(() => (doc?.steps ?? []).map((s) => ({ id: s.id, title: s.title })), [doc?.steps])
   const allTcIds = useMemo(() => (doc?.steps ?? []).flatMap((s) => s.cases.map((c) => c.tcId)), [doc?.steps])
 
-  if (doc === undefined) return <div className="grid h-full place-items-center text-muted"><Loader2 className="animate-spin" /></div>
+  if (doc === undefined) return error ? <div className="grid h-full place-items-center p-6 text-center text-fail">{error}</div> : <BuilderSkeleton />
   if (doc === null) {
     return (
       <div className="grid h-full place-items-center text-center">
@@ -255,6 +276,7 @@ export function Builder({ id }: { id: string }) {
         <div className="min-w-0">
           <div className="truncate text-[17px]">{sheetFileName(doc)}</div>
           <div className="flex items-center gap-1.5 text-xs text-faint">
+            {imagesLeft > 0 && <><Loader2 size={12} className="animate-spin" /> Loading {imagesLeft} screenshot{imagesLeft === 1 ? '' : 's'} · </>}
             {saveState === 'saving' ? <><Loader2 size={12} className="animate-spin" /> Saving…</> : saveState === 'error' ? <span className="text-fail">Not saved</span> : <><Check size={12} /> Saved to server</>}
             {doc.drive && <> · <a href={doc.drive.link} target="_blank" rel="noreferrer" className="text-primary hover:underline">Google Sheet</a></>}
           </div>
@@ -400,6 +422,7 @@ export function Builder({ id }: { id: string }) {
       {dialog === 'share' && (
         <ShareDialog
           doc={doc}
+          imagesLeft={imagesLeft}
           onClose={() => setDialog(null)}
           onJump={(caseId) => {
             setSheetOpen(false)
@@ -445,11 +468,18 @@ function DropZone({ active, onDrop }: { active: boolean; onDrop: (t: { preset?: 
   )
 }
 
+/** What a save stores: everything but the screenshot pictures (those are saved once, when added). */
+function saveSig(d: QaDoc): string {
+  return JSON.stringify({ ...d, evidence: d.evidence.map((e) => [e.id, e.name, e.width, e.height]) })
+}
+
 /** Content of the sheet as last put in Google Sheets. Bump the suffix when the upload itself changes (v2: links between tabs; v3: clean text, DB masking). */
 const driveHash = (doc: QaDoc) => `${hash(fingerprint(doc))}:v3`
 
-function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
+function ShareDialog({ doc, imagesLeft, onClose, onJump, onSaved, onDownloaded }: {
   doc: QaDoc
+  /** Screenshots still downloading: the workbook waits for them. */
+  imagesLeft: number
   onClose: () => void
   onJump: (caseId: string) => void
   onSaved: (d: NonNullable<QaDoc['drive']>, opened: boolean, warning?: string) => void
@@ -522,14 +552,15 @@ function ShareDialog({ doc, onClose, onJump, onSaved, onDownloaded }: {
       title="Share QA sheet"
       onClose={onClose}
       footer={<>
-        <Button variant="outline" icon={busy === 'xlsx' ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />} disabled={!!busy} onClick={toXlsx}>Download .xlsx</Button>
-        <Button variant="primary" icon={busy === 'drive' ? <Loader2 size={18} className="animate-spin" /> : <ExternalLink size={18} />} disabled={!!busy || !driveConfigured()} onClick={openInSheets} title={driveConfigured() ? 'Opens it as a Google Sheet in a new tab (kept in your Google Drive, same link every time)' : 'Google sign-in is not set up yet (see README)'}>
+        <Button variant="outline" icon={busy === 'xlsx' ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />} disabled={!!busy || imagesLeft > 0} onClick={toXlsx}>Download .xlsx</Button>
+        <Button variant="primary" icon={busy === 'drive' ? <Loader2 size={18} className="animate-spin" /> : <ExternalLink size={18} />} disabled={!!busy || imagesLeft > 0 || !driveConfigured()} onClick={openInSheets} title={driveConfigured() ? 'Opens it as a Google Sheet in a new tab (kept in your Google Drive, same link every time)' : 'Google sign-in is not set up yet (see README)'}>
           {busy === 'drive' ? 'Opening…' : 'Open in Google Sheets'}
         </Button>
       </>}
     >
       <div className="space-y-3 text-sm">
         <p className="text-muted">File name: <b className="text-ink">{sheetFileName(doc)}</b></p>
+        {imagesLeft > 0 && <p className="flex items-center gap-2 text-muted"><Loader2 size={14} className="animate-spin" /> Loading {imagesLeft} screenshot{imagesLeft === 1 ? '' : 's'} — the sheet can be shared once they are in.</p>}
         {doc.drive && (
           <p className="flex items-center gap-2 text-muted">
             {doc.drive.hash === driveHash(doc) ? 'The Google Sheet is up to date.' : 'Changed since it was last opened in Google Sheets — opening updates it (same link).'}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ChevronDown, Download, Plus, Search, X } from 'lucide-react'
-import { Button, cx, Dialog, Field, inputCls } from '../components/ui.tsx'
+import { Button, cx, Dialog, Field, inputCls, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
 import { CLIENT_STATUSES, emptyClient, ENVIRONMENTS, loadClients, PRIORITIES, sameName, saveClients, type Client, type ClientList } from '../lib/clients.ts'
 import { listDocs } from '../lib/store.ts'
 import type { QaDoc } from '../lib/types.ts'
@@ -68,11 +68,22 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
 
   const people = useMemo(() => uniq((list?.clients ?? []).flatMap((c) => [c.oipPoc, c.oipSpoc])).sort((a, b) => a.localeCompare(b)), [list])
   const needle = q.trim().toLowerCase()
-  const shown = rows
+  // Mine first, then the rest, A–Z, until a column name is clicked.
+  const [sort, onSort] = useSort('clients')
+  const filtered = rows
     .filter((r) => (!tab || r.g === tab) && (!status || r.c?.status === status) && (!priority || r.c?.priority === priority)
       && (!person || (r.c && (sameName(r.c.oipPoc, person) || sameName(r.c.oipSpoc, person))))
       && (!needle || [r.name, r.c?.env, r.c?.oipPoc, r.c?.oipSpoc, r.c?.bizomPoc, r.c?.bizomSpoc, ...r.mapped, ...r.qaOnly].some((v) => (v ?? '').toLowerCase().includes(needle))))
     .sort((a, b) => ({ mine: 0, other: 1, unlisted: 2 })[a.g] - ({ mine: 0, other: 1, unlisted: 2 })[b.g] || a.name.localeCompare(b.name))
+  const shown = sortRows(filtered, sort, (r, k) => {
+    if (k === 'client') return r.name
+    if (k === 'priority') { const i = PRIORITIES.indexOf(r.c?.priority ?? ''); return i < 0 ? null : i } // HIGH, MED, LOW, N/A
+    if (k === 'status') return r.c?.status
+    if (k === 'oip') return r.c?.oipPoc || r.c?.oipSpoc
+    if (k === 'bizom') return r.c?.bizomPoc || r.c?.bizomSpoc
+    if (k === 'interfaces') return r.mapped.length
+    return r.sheets
+  })
 
   const listed = rows.filter((r) => r.g !== 'unlisted')
   const mine = rows.filter((r) => r.g === 'mine')
@@ -95,7 +106,7 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
     return (
       <div className="min-h-0 flex-1 overflow-auto px-8 py-6">
         <h1 className="text-[26px]">Client list</h1>
-        {error ? <p className="mt-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p> : <p className="mt-4 text-muted">Loading…</p>}
+        {error ? <p className="mt-4 rounded-lg bg-fail-soft p-3 text-fail">{error}</p> : <div className="mt-4 rounded-2xl border border-line"><SkeletonRows rows={8} /></div>}
       </div>
     )
   }
@@ -154,13 +165,13 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
       <table className="mt-4 w-full table-fixed text-left text-sm">
         <thead>
           <tr className="border-b border-line">
-            <th className="px-3 py-2.5 font-medium">Client</th>
-            <th className="w-24 px-2 py-2.5 font-medium">Priority</th>
-            <th className="w-24 px-2 py-2.5 font-medium">Status</th>
-            <th className="w-52 px-2 py-2.5 font-medium">OIP Tarento</th>
-            <th className="w-52 px-2 py-2.5 font-medium">Bizom</th>
-            <th className="w-40 px-2 py-2.5 font-medium">Interfaces</th>
-            <th className="w-28 px-2 py-2.5 text-right font-medium">QA sheets</th>
+            <SortTh label="Client" k="client" sort={sort} onSort={onSort} className="px-3 py-2.5" />
+            <SortTh label="Priority" k="priority" sort={sort} onSort={onSort} className="w-24 px-2 py-2.5" />
+            <SortTh label="Status" k="status" sort={sort} onSort={onSort} className="w-24 px-2 py-2.5" />
+            <SortTh label="OIP Tarento" k="oip" sort={sort} onSort={onSort} className="w-52 px-2 py-2.5" />
+            <SortTh label="Bizom" k="bizom" sort={sort} onSort={onSort} className="w-52 px-2 py-2.5" />
+            <SortTh label="Interfaces" k="interfaces" sort={sort} onSort={onSort} firstDir="desc" className="w-40 px-2 py-2.5" />
+            <SortTh label="QA sheets" k="sheets" sort={sort} onSort={onSort} firstDir="desc" align="right" className="w-28 px-2 py-2.5 text-right" />
             <th className="w-20" />
           </tr>
         </thead>

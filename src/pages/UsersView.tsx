@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, FilePlus2, FileSpreadsheet, FileX2, Loader2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
+import { AlertCircle, FilePlus2, FileSpreadsheet, FileX2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
 import { go } from '../App.tsx'
 import { listUsers, removeUser, saveUser, useMe, userActivity, type Activity, type Role, type UserRow } from '../lib/auth.ts'
-import { Button, cx, Dialog, Field, IconButton, inputCls, Toast } from '../components/ui.tsx'
+import { Button, cx, Dialog, Field, IconButton, inputCls, Toast , Skeleton, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
 
 /** People who may sign in, and what each of them did. Admins manage the list; everyone sees their own activity. */
 export function UsersView() {
@@ -23,10 +23,12 @@ export function UsersView() {
   }
   useEffect(load, [admin])
 
+  const [sort, onSort] = useSort('users', { key: 'name', dir: 'asc' })
   const shown = useMemo(() => {
     const s = q.trim().toLowerCase()
-    return (rows ?? []).filter((u) => !s || `${u.name} ${u.email}`.toLowerCase().includes(s)).sort((a, b) => a.name.localeCompare(b.name))
-  }, [rows, q])
+    return sortRows((rows ?? []).filter((u) => !s || `${u.name} ${u.email}`.toLowerCase().includes(s)), sort, (u, k) =>
+      k === 'role' ? u.role : k === 'login' ? u.lastLogin : k === 'activity' ? u.lastActivity?.at : u.name)
+  }, [rows, q, sort])
   const person = rows?.find((u) => u.email === selected)
 
   return (
@@ -53,15 +55,15 @@ export function UsersView() {
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search people" className="flex-1 bg-transparent text-sm outline-none" />
               {q && <button onClick={() => setQ('')} aria-label="Clear search" className="text-muted"><X size={14} /></button>}
             </div>
-            {!rows && !error && <p className="mt-6 flex items-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin" /> Loading people…</p>}
+            {!rows && !error && <div className="mt-4"><SkeletonRows rows={4} /></div>}
             {rows && (
               <table className="mt-4 w-full table-fixed text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs text-muted">
-                    <th className="w-[30%] px-3 py-2 font-medium">Name</th>
-                    <th className="w-[12%] px-3 py-2 font-medium">Role</th>
-                    <th className="w-[16%] px-3 py-2 font-medium">Last sign-in</th>
-                    <th className="px-3 py-2 font-medium">Last activity</th>
+                    <SortTh label="Name" k="name" sort={sort} onSort={onSort} className="w-[30%] px-3 py-2" />
+                    <SortTh label="Role" k="role" sort={sort} onSort={onSort} className="w-[12%] px-3 py-2" />
+                    <SortTh label="Last sign-in" k="login" sort={sort} onSort={onSort} firstDir="desc" className="w-[16%] px-3 py-2" />
+                    <SortTh label="Last activity" k="activity" sort={sort} onSort={onSort} firstDir="desc" className="px-3 py-2" />
                     <th className="w-24" />
                   </tr>
                 </thead>
@@ -135,7 +137,7 @@ function ActivityList({ email }: { email: string }) {
   const [error, setError] = useState('')
   useEffect(() => { userActivity(email).then(setItems, (e: Error) => setError(e.message)) }, [email])
   if (error) return <p className="mt-4 text-sm text-fail">{error}</p>
-  if (!items) return <p className="mt-4 flex items-center gap-2 text-sm text-muted"><Loader2 size={14} className="animate-spin" /> Loading…</p>
+  if (!items) return <div className="mt-4 space-y-3">{Array.from({ length: 5 }, (_, i) => <div key={i} className="flex items-center gap-3"><Skeleton className="h-8 w-8 rounded-full" /><Skeleton className="h-4 flex-1" style={{ maxWidth: `${70 - i * 8}%` }} /></div>)}</div>
   if (!items.length) return <p className="mt-4 text-sm text-faint">No activity yet.</p>
   let day = ''
   return (

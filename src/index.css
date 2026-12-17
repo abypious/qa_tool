@@ -24,3 +24,9 @@ html, body, #root { height: 100%; }
 body { @apply bg-canvas text-ink antialiased; font-size: 14px; }
 textarea { resize: vertical; }
 :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+
+/* Home list refreshing line */
+@keyframes qa-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

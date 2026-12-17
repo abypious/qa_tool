@@ -57,16 +57,19 @@ export class SheetStore {
       if (!(await this.#fs.exists(dir))) await this.#fs.mkdirp(dir)
       const ids = (await this.#fs.list(dir)).filter((e) => e.isDir && ID.test(e.name)).map((e) => e.name)
       const map = new Map<string, Sheet>()
-      for (let i = 0; i < ids.length; i += 6) {
-        await Promise.all(ids.slice(i, i + 6).map(async (id) => {
+      // Up to 16 reads in flight on the one SFTP connection (a new one starts as soon as one finishes).
+      let next = 0
+      await Promise.all(Array.from({ length: Math.min(16, ids.length) }, async () => {
+        while (next < ids.length) {
+          const id = ids[next++]!
           try {
             map.set(id, JSON.parse((await this.#fs.read(`${this.#dir(id)}/sheet.json`)).toString('utf8')) as Sheet)
           } catch (err) {
             // A folder without a readable sheet.json (e.g. a save cut off half-way) is skipped, not fatal.
             console.warn(`[sheets] skipped ${id}: ${(err as Error).message}`)
           }
-        }))
-      }
+        }
+      }))
       this.#cache = map
       return map
     })().finally(() => { this.#loading = null })

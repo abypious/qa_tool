@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowDown, ArrowUp, ClipboardPaste, CloudUpload, Copy, CopyPlus, Eraser, ImagePlus, MoveRight, Redo2, Rows3, Scissors, Trash2, Undo2, X,
 } from 'lucide-react'
-import { Button, cx, IconButton, Toast } from '../components/ui.tsx'
+import { Button, cx, IconButton, Skeleton, Toast } from '../components/ui.tsx'
 import { FLOWS } from '../lib/detect.ts'
 import { copyCase, copyImage, findCase, parseTsv, insertBlankCase, moveCase, moveImage, removeCase, removeImage, shareEvidence, SHEET_REF_CELL, shiftCase } from '../lib/docOps.ts'
 import { buildSheet, COLUMNS, STATUS_COLORS } from '../lib/sheetModel.ts'
@@ -684,7 +684,9 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
                   onContextMenu={(e) => { e.preventDefault(); setSelImg(img.id); imageMenu(img.id, sheet.caseId, e.clientX, e.clientY) }}
                   className={cx('relative w-fit cursor-grab border-t-4 active:cursor-grabbing', dropAt === `img-${img.id}` ? 'border-t-[#1a73e8]' : 'border-t-transparent')}
                 >
-                  <img src={img.dataUrl} alt={img.name} draggable={false} style={{ maxWidth: Math.min(img.width, 1100) }} className={cx('block border', selImg === img.id ? 'border-transparent outline-3 outline-[#1a73e8]' : 'border-line')} />
+                  {img.dataUrl
+                    ? <img src={img.dataUrl} alt={img.name} draggable={false} style={{ maxWidth: Math.min(img.width, 1100) }} className={cx('block border', selImg === img.id ? 'border-transparent outline-3 outline-[#1a73e8]' : 'border-line')} />
+                    : <Skeleton className="block rounded-none" style={{ width: Math.min(img.width || 600, 1100), aspectRatio: `${img.width || 4} / ${img.height || 3}`, maxWidth: '100%' }} />}
                 </div>
               ))}
             </div>
