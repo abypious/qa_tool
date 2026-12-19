@@ -1,4 +1,4 @@
-import type { RemoteFs } from './storage/remoteFs.ts'
+import { readIfExists, type RemoteFs } from './storage/remoteFs.ts'
 import { StorageError } from './storage/connect.ts'
 import { normEmail } from './auth.ts'
 
@@ -21,10 +21,15 @@ export interface User {
   addedBy: string
   addedAt: string
   lastLogin?: string
+  /** Picture they chose on the Profile page (one of src/lib/avatars.ts); none: picked from their email. */
+  avatar?: string
 }
 export interface UserList { version: number; users: User[] }
 
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/
+
+/** Admins named in the server's ADMIN_EMAILS setting: always admins, whatever users.json says. */
+export const fixedAdmin = (email: string) => (process.env.ADMIN_EMAILS ?? '').split(',').map(normEmail).includes(normEmail(email))
 
 export class UsersStore {
   readonly #fs: RemoteFs
@@ -43,8 +48,9 @@ export class UsersStore {
   async get(force = false): Promise<UserList> {
     if (this.#cache && !force && (!this.#fresh || Date.now() - this.#cache.at < 30_000)) return this.#cache.list
     let list: UserList = { version: 0, users: [] }
-    if (await this.#fs.exists(this.#path)) {
-      const raw = JSON.parse((await this.#fs.read(this.#path)).toString('utf8')) as Partial<UserList>
+    const buf = await readIfExists(this.#fs, this.#path)
+    if (buf) {
+      const raw = JSON.parse(buf.toString('utf8')) as Partial<UserList>
       list = { version: Number(raw.version) || 0, users: (raw.users ?? []).filter((u) => u && EMAIL.test(String(u.email))) }
     }
     // Admins named in ADMIN_EMAILS can always sign in, so nobody gets locked out.
@@ -98,6 +104,20 @@ export class UsersStore {
     const e = normEmail(email)
     if (e === normEmail(by)) return Promise.reject(new StorageError('CONFLICT', 'You cannot remove yourself.'))
     return this.#change((users) => users.filter((u) => u.email !== e))
+  }
+
+  /** The person deletes their own entry (Profile page). The last admin cannot: someone must manage the list. */
+  forget(email: string): Promise<UserList> {
+    const e = normEmail(email)
+    return this.#change((users) => users.filter((u) => u.email !== e)).catch((err: unknown) => {
+      throw err instanceof StorageError && err.code === 'CONFLICT' ? new StorageError('CONFLICT', 'You are the only admin. Make someone else an admin first, then delete your details.') : err
+    })
+  }
+
+  /** Your own picture (Profile page). */
+  setAvatar(email: string, avatar: string): Promise<UserList> {
+    const e = normEmail(email)
+    return this.#change((users) => users.map((u) => (u.email === e ? { ...u, avatar } : u)))
   }
 
   /** Remembers the time of the last sign-in (best effort). */
@@ -174,6 +194,16 @@ export class ActivityLog {
     const p = (this.#locks.get(key) ?? Promise.resolve()).catch(() => undefined).then(run)
     this.#locks.set(key, p)
     return p
+  }
+
+  /** Deletes everything logged for this person (all months). */
+  async forget(email: string): Promise<void> {
+    const key = normEmail(email)
+    await (this.#locks.get(key) ?? Promise.resolve()).catch(() => undefined)
+    const dir = this.#dir(key)
+    await this.#fs.rmdirAll(dir)
+    this.#dirs.delete(dir)
+    for (const k of [...this.#lastEdit.keys()]) if (k.startsWith(`${key} `)) this.#lastEdit.delete(k)
   }
 
   /** Newest first, this month and the one before. */

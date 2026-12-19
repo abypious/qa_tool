@@ -1,9 +1,11 @@
+import { Pager, usePaged } from '../components/Pager.tsx'
 import { useEffect, useMemo, useState } from 'react'
-import { MessageSquare, AlertCircle, FilePlus2, FileSpreadsheet, FileX2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
+import { Check, MessageSquare, AlertCircle, UserPlus, FilePlus2, FileSpreadsheet, FileX2, LogIn, Pencil, Plus, Search, Settings2, Trash2, UserCog, X } from 'lucide-react'
 import { go } from '../App.tsx'
-import { listUsers, removeUser, saveUser, useMe, userActivity, type Activity, type Role, type UserRow } from '../lib/auth.ts'
+import { Avatar } from '../components/Avatar.tsx'
+import { declineAccessRequest, listAccessRequests, listUsers, removeUser, saveUser, useMe, userActivity, type AccessRequest, type Activity, type Role, type UserRow } from '../lib/auth.ts'
 import { ENVIRONMENTS, loadClients } from '../lib/clients.ts'
-import { Button, cx, Dialog, Field, IconButton, inputCls, Toast , Skeleton, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
+import { Button, ConfirmDialog, cx, Dialog, Field, IconButton, inputCls, Toast, Skeleton, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
 
 /** People who may sign in, and what each of them did. Admins manage the list; everyone sees their own activity. */
 export function UsersView() {
@@ -13,7 +15,10 @@ export function UsersView() {
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
   const [selected, setSelected] = useState(me.email)
-  const [editing, setEditing] = useState<UserRow | 'new' | null>(null)
+  const [editing, setEditing] = useState<UserRow | 'new' | { request: AccessRequest } | null>(null)
+  /** People who signed in with Google but are not on the list yet, asking for access. */
+  const [requests, setRequests] = useState<AccessRequest[]>([])
+  const [declining, setDeclining] = useState<AccessRequest | null>(null)
   const [removing, setRemoving] = useState<UserRow | null>(null)
   const [toast, setToast] = useState('')
   const [tick, setTick] = useState(0)
@@ -21,6 +26,7 @@ export function UsersView() {
   const load = () => {
     if (!admin) return
     listUsers().then((l) => { setRows(l.users); setError(''); setTick((t) => t + 1) }, (e: Error) => setError(e.message))
+    listAccessRequests().then(setRequests, () => undefined)
   }
   useEffect(load, [admin])
 
@@ -30,11 +36,13 @@ export function UsersView() {
     return sortRows((rows ?? []).filter((u) => !s || `${u.name} ${u.email}`.toLowerCase().includes(s)), sort, (u, k) =>
       k === 'role' ? u.role : k === 'login' ? u.lastLogin : k === 'activity' ? u.lastActivity?.at : u.name)
   }, [rows, q, sort])
+  const paged = usePaged('users', shown, [q, sort])
   const person = rows?.find((u) => u.email === selected)
 
   return (
     <div className="flex min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col overflow-auto px-8 py-6">
+      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-8 py-6">
         <div className="flex flex-wrap items-start gap-4">
           <div className="min-w-0 flex-1">
             <h1 className="text-[26px]">Users</h1>
@@ -49,6 +57,26 @@ export function UsersView() {
 
         {error && <div className="mt-4 flex items-center gap-2 rounded-xl bg-fail-soft px-4 py-2.5 text-sm text-fail"><AlertCircle size={16} /> {error}</div>}
 
+        {admin && requests.length > 0 && (
+          <section className="mt-4 rounded-2xl border border-[#f9dfa1] bg-part-soft/50 p-4" aria-label="Access requests">
+            <h2 className="flex items-center gap-2 text-sm font-medium"><UserPlus size={16} className="text-part" /> Access requests <span className="rounded-full bg-part px-2 text-xs text-white">{requests.length}</span></h2>
+            <ul className="mt-2 divide-y divide-line/70">
+              {requests.map((r) => (
+                <li key={r.email} className="flex flex-wrap items-start gap-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm"><b>{r.name}</b> <span className="text-muted">{r.email}</span> <span className="text-xs text-faint">· {new Date(r.at).toLocaleString()}</span></div>
+                    <p className="mt-0.5 whitespace-pre-wrap text-sm text-muted">{r.reason}</p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    <Button onClick={() => setDeclining(r)}>Decline</Button>
+                    <Button variant="primary" icon={<Check size={16} />} onClick={() => setEditing({ request: r })}>Approve…</Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         {admin && (
           <>
             <div className="mt-4 flex h-10 w-80 items-center gap-2 rounded-full bg-pill px-4">
@@ -58,7 +86,8 @@ export function UsersView() {
             </div>
             {!rows && !error && <div className="mt-4"><SkeletonRows rows={4} /></div>}
             {rows && (
-              <table className="mt-4 w-full table-fixed text-sm">
+              <>
+              <table ref={paged.anchor} className="mt-4 w-full table-fixed text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs text-muted">
                     <SortTh label="Name" k="name" sort={sort} onSort={onSort} className="w-[30%] px-3 py-2" />
@@ -68,8 +97,8 @@ export function UsersView() {
                     <th className="w-24" />
                   </tr>
                 </thead>
-                <tbody>
-                  {shown.map((u) => (
+                <tbody key={paged.pageKey}>
+                  {paged.rows.map((u) => (
                     <tr
                       key={u.email}
                       onClick={() => setSelected(u.email)}
@@ -77,7 +106,7 @@ export function UsersView() {
                     >
                       <td className="px-3 py-2.5">
                         <div className="flex items-center gap-3">
-                          <Avatar name={u.name} />
+                          <Avatar who={u} />
                           <div className="min-w-0">
                             <div className="truncate font-medium">{u.name}{u.email === me.email && <span className="ml-1.5 text-xs font-normal text-faint">(you)</span>}</div>
                             <div className="truncate text-xs text-muted">{u.email}</div>
@@ -97,10 +126,13 @@ export function UsersView() {
                   ))}
                 </tbody>
               </table>
+              </>
             )}
           </>
         )}
         {!admin && <ActivityList email={me.email} />}
+      </div>
+      {admin && rows && <Pager {...paged.pager} noun={['person', 'people']} footer className="rounded-bl-3xl px-8" />}
       </div>
 
       {admin && (
@@ -116,9 +148,21 @@ export function UsersView() {
 
       {editing && (
         <PersonDialog
-          person={editing === 'new' ? undefined : editing}
+          person={editing === 'new' || 'request' in editing ? undefined : editing}
+          request={editing !== 'new' && 'request' in editing ? editing.request : undefined}
           onClose={() => setEditing(null)}
-          onSaved={(name, isNew) => { setEditing(null); setToast(isNew ? `${name} can now sign in` : `${name} saved`); load() }}
+          onSaved={(name, isNew) => { setEditing(null); setToast(isNew ? `${name} can now sign in` : `${name} saved`); load(); window.dispatchEvent(new Event('qa:access-requests')) }}
+        />
+      )}
+      {declining && (
+        <ConfirmDialog
+          onClose={() => setDeclining(null)}
+          ask={{
+            title: `Decline ${declining.name}’s request?`,
+            body: `${declining.email} stays without access. They can sign in with Google again to send a new request.`,
+            confirm: 'Decline', busyLabel: 'Declining…',
+            run: async () => { await declineAccessRequest(declining.email); setToast(`Declined ${declining.name}’s request`); load(); window.dispatchEvent(new Event('qa:access-requests')) },
+          }}
         />
       )}
       {removing && (
@@ -133,17 +177,20 @@ export function UsersView() {
   )
 }
 
-function ActivityList({ email }: { email: string }) {
-  const [items, setItems] = useState<Activity[] | null>(null)
+/** A person's recent activity by day. `items`: already loaded (e.g. on the Profile page); otherwise fetched. */
+export function ActivityList({ email, items: given }: { email: string; items?: Activity[] }) {
+  const [items, setItems] = useState<Activity[] | null>(given ?? null)
   const [error, setError] = useState('')
-  useEffect(() => { userActivity(email).then(setItems, (e: Error) => setError(e.message)) }, [email])
+  useEffect(() => { if (!given) userActivity(email).then(setItems, (e: Error) => setError(e.message)) }, [email, given])
+  const paged = usePaged('activity', items ?? [], email, { sizes: [30], initialSize: 30 })
   if (error) return <p className="mt-4 text-sm text-fail">{error}</p>
   if (!items) return <div className="mt-4 space-y-3">{Array.from({ length: 5 }, (_, i) => <div key={i} className="flex items-center gap-3"><Skeleton className="h-8 w-8 rounded-full" /><Skeleton className="h-4 flex-1" style={{ maxWidth: `${70 - i * 8}%` }} /></div>)}</div>
   if (!items.length) return <p className="mt-4 text-sm text-faint">No activity yet.</p>
   let day = ''
   return (
-    <ol className="mt-2">
-      {items.map((a, i) => {
+    <>
+    <ol ref={paged.anchor} key={paged.pageKey} className="mt-2">
+      {paged.rows.map((a, i) => {
         const d = new Date(a.at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
         const head = d !== day ? (day = d) : null
         const Icon = ICON[a.action] ?? Settings2
@@ -166,6 +213,8 @@ function ActivityList({ email }: { email: string }) {
         )
       })}
     </ol>
+    <Pager {...paged.pager} noun={['activity', 'activities']} compact className="mt-2" />
+    </>
   )
 }
 
@@ -196,21 +245,16 @@ function ago(iso: string): string {
   return new Date(iso).toLocaleDateString()
 }
 
-function Avatar({ name }: { name: string }) {
-  const initials = name.split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase()
-  return <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#e8f0fe] text-xs font-medium text-[#1967d2]">{initials || '?'}</span>
-}
-
 function RolePill({ role, clients, envs }: { role: Role; clients?: string[]; envs?: string[] }) {
   const scope = [...(envs ?? []).map((e) => `all ${e}`), ...(clients ?? [])].join(', ')
   if (role === 'reviewer') return <span title={`Can read and comment on the sheets of: ${scope}`} className="inline-block max-w-full truncate rounded-full bg-[#e8f0fe] px-2 py-0.5 text-xs text-[#1967d2]">Reviewer · {scope}</span>
   return <span className={cx('rounded-full px-2 py-0.5 text-xs', role === 'admin' ? 'bg-part-soft text-part' : 'bg-pill text-muted')}>{role === 'admin' ? 'Admin' : 'Member'}</span>
 }
 
-function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose: () => void; onSaved: (name: string, isNew: boolean) => void }) {
+function PersonDialog({ person, request, onClose, onSaved }: { person?: UserRow; request?: AccessRequest; onClose: () => void; onSaved: (name: string, isNew: boolean) => void }) {
   const me = useMe()!
-  const [email, setEmail] = useState(person?.email ?? '')
-  const [name, setName] = useState(person?.name ?? '')
+  const [email, setEmail] = useState(person?.email ?? request?.email ?? '')
+  const [name, setName] = useState(person?.name ?? request?.name ?? '')
   const [role, setRole] = useState<Role>(person?.role ?? 'member')
   const [clients, setClients] = useState<string[]>(person?.clients ?? [])
   const [envs, setEnvs] = useState<string[]>(person?.envs ?? [])
@@ -236,24 +280,27 @@ function PersonDialog({ person, onClose, onSaved }: { person?: UserRow; onClose:
 
   return (
     <Dialog
-      title={person ? `Edit ${person.name}` : 'Add a person'}
+      title={person ? `Edit ${person.name}` : request ? `Approve access for ${request.name}` : 'Add a person'}
       onClose={onClose}
       footer={
         <>
           {err && <span className="mr-auto text-sm text-fail">{err}</span>}
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={busy || !email.trim() || !name.trim() || (role === 'reviewer' && !clients.length && !envs.length)} onClick={save}>{busy ? 'Saving…' : person ? 'Save' : 'Add'}</Button>
+          <Button variant="primary" disabled={busy || !email.trim() || !name.trim() || (role === 'reviewer' && !clients.length && !envs.length)} onClick={save}>{busy ? 'Saving…' : person ? 'Save' : request ? 'Approve' : 'Add'}</Button>
         </>
       }
     >
       <div className="space-y-3">
-        <Field label="Google account email" hint="They sign in with Google using exactly this address.">
-          <input className={inputCls} type="email" value={email} disabled={!!person} onChange={(e) => setEmail(e.target.value)} placeholder="name@tarento.com" autoFocus={!person} />
+        {request && (
+          <div className="rounded-xl bg-pill px-3 py-2 text-sm"><span className="text-xs text-muted">Their reason</span><p className="whitespace-pre-wrap">{request.reason}</p></div>
+        )}
+        <Field label="Google account email" hint={request ? 'Confirmed by their Google sign-in.' : 'They sign in with Google using exactly this address.'}>
+          <input className={inputCls} type="email" value={email} disabled={!!person || !!request} onChange={(e) => setEmail(e.target.value)} placeholder="name@tarento.com" autoFocus={!person && !request} />
         </Field>
         <Field label="Name" hint="Shown as the owner of their sheets and library steps.">
           <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Sandra" autoFocus={!!person} />
         </Field>
-        <Field label="Role" hint={self ? 'You cannot remove your own admin role here; ask another admin.' : role === 'reviewer' ? 'Someone from the client: can only read their client’s sheets and comment on them. No editing, downloading or anything else.' : 'Admins can add and remove people and see everyone’s activity.'}>
+        <Field label="Role" hint={self ? 'You cannot remove your own admin role here; ask another admin.' : role === 'reviewer' ? 'Someone from the client: can read their client’s sheets, comment on them and download a report of each. No editing or anything else.' : 'Admins can add and remove people and see everyone’s activity.'}>
           <select className={inputCls} value={role} disabled={self} onChange={(e) => setRole(e.target.value as Role)}>
             <option value="member">Member</option>
             <option value="admin">Admin</option>

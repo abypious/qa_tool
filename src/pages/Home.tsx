@@ -1,24 +1,26 @@
+import { Pager, usePaged } from '../components/Pager.tsx'
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BookOpen, Building2, MessageSquare, ShieldAlert, LogOut, Users as UsersIcon, ChevronDown, CloudUpload, Copy, HardDrive, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
+import { BookOpen, Loader2, Building2, MessageSquare, ShieldAlert, Users as UsersIcon, ChevronDown, CloudUpload, Copy, ExternalLink, FileSpreadsheet, Home as HomeIcon, MoreVertical, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { go } from '../App.tsx'
-import { cx, Dialog, Button, IconButton, SkeletonRows, SortTh, sortRows, Toast, useSort } from '../components/ui.tsx'
-import { NewQaDialog } from './NewQaDialog.tsx'
-import { LibraryView } from './LibraryView.tsx'
-import { ClientsView } from './ClientsView.tsx'
-import { UsersView } from './UsersView.tsx'
-import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
-import { cachedDocs, deleteDoc, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer, saveDoc, storageInfo } from '../lib/store.ts'
+import { cx, ConfirmDialog, Dialog, Button, IconButton, ProfileMenu, SkeletonRows, SortTh, sortRows, Toast, useSort, WaitPanel, type Wait } from '../components/ui.tsx'
+import { listAccessRequests, useMe, useOwnerNames } from '../lib/auth.ts'
+import { cachedDocs, copyDoc, deleteDoc, isCancelled, type CopyProgress, listDocsFresh as listDocs, listLocalDocs, moveLocalDocsToServer } from '../lib/store.ts'
 import { findIssues } from '../lib/issues.ts'
 import { ignoredIssues, scanDuplicates } from '../lib/resolver.ts'
 import { loadClients, type Client } from '../lib/clients.ts'
-import { ResolverView } from './ResolverView.tsx'
 import { listComments } from '../lib/comments.ts'
-import { driveConfigured } from '../lib/drive.ts'
 // Loaded when used: it brings the Excel reader (ExcelJS), which the list does not need.
+// Pages and dialogs other than the sheet list load when first opened, so the home screen comes up sooner.
+const NewQaDialog = lazy(() => import('./NewQaDialog.tsx').then((m) => ({ default: m.NewQaDialog })))
+const LibraryView = lazy(() => import('./LibraryView.tsx').then((m) => ({ default: m.LibraryView })))
+const ClientsView = lazy(() => import('./ClientsView.tsx').then((m) => ({ default: m.ClientsView })))
+const UsersView = lazy(() => import('./UsersView.tsx').then((m) => ({ default: m.UsersView })))
+const ProfileView = lazy(() => import('./ProfileView.tsx').then((m) => ({ default: m.ProfileView })))
+const ResolverView = lazy(() => import('./ResolverView.tsx').then((m) => ({ default: m.ResolverView })))
 const ImportDialog = lazy(() => import('./ImportDialog.tsx').then((m) => ({ default: m.ImportDialog })))
 import { ownerOf, progress, sheetFileName, ticketUrl, uid, type QaDoc } from '../lib/types.ts'
 
-export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users' | 'resolve'; initialClient?: string }) {
+export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clients' | 'users' | 'resolve' | 'profile'; initialClient?: string }) {
   const me = useMe()!
   const ownerNames = useOwnerNames()
   // The list from last time shows at once; the fresh one replaces it when it arrives.
@@ -35,9 +37,15 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [confirmDelete, setConfirmDelete] = useState<QaDoc | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
-  const [storage, setStorage] = useState<string | null>(null)
   const [localCount, setLocalCount] = useState(0)
   const [moving, setMoving] = useState(false)
+
+  // Once the list is up and the browser is idle, fetch the editor and the new-sheet dialog, so opening them is instant.
+  useEffect(() => {
+    const warm = () => { void import('./Builder.tsx'); void import('./NewQaDialog.tsx') }
+    const idle = window.requestIdleCallback ? window.requestIdleCallback(warm, { timeout: 4000 }) : window.setTimeout(warm, 2000)
+    return () => (window.cancelIdleCallback ? window.cancelIdleCallback(idle) : window.clearTimeout(idle))
+  }, [])
 
   const load = () => listDocs().then((d) => { setDocs(d); setError(undefined); if (view !== 'resolve') void scanDupes(d) }, (e: Error) => { setDocs((x) => x ?? []); setError(e.message) }).finally(() => setRefreshing(false))
 
@@ -45,6 +53,15 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   const [pairs, setPairs] = useState(0)
   const [openComments, setOpenComments] = useState(0)
   useEffect(() => { listComments().then((l) => setOpenComments(l.filter((c) => !c.resolved).length), () => undefined) }, [view])
+  // Admins: open access requests, counted on the Users item (and recounted when one is approved or declined).
+  const [accessAsks, setAccessAsks] = useState(0)
+  useEffect(() => {
+    if (me.role !== 'admin') return
+    const count = () => listAccessRequests().then((l) => setAccessAsks(l.length), () => undefined)
+    void count()
+    window.addEventListener('qa:access-requests', count)
+    return () => window.removeEventListener('qa:access-requests', count)
+  }, [view, me.role])
   const [clientList, setClientList] = useState<Client[] | null>(null)
   const [ignoreTick, setIgnoreTick] = useState(0)
   const scanDupes = async (list: QaDoc[]) => {
@@ -61,7 +78,6 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
   useEffect(() => { loadClients().then((l) => setClientList(l.clients), () => setClientList([])) }, [view])
   useEffect(() => {
     load()
-    storageInfo().then((s) => setStorage(s.storage), () => setStorage(null))
     listLocalDocs().then((d) => setLocalCount(d.length))
   }, [])
   const moveLocal = async () => {
@@ -99,13 +115,31 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
     if (k === 'progress') { const p = progress(d); const all = p.passed + p.partial + p.failed + p.open; return all ? (p.passed + p.partial + p.failed) / all : 0 }
     return d.updatedAt
   })
+  const paged = usePaged('sheets', shown, [q, flow, client, owner, sort])
 
+  // Making a copy: shown in a window with its stages; it can go on in the background or be cancelled.
+  const [copying, setCopying] = useState<{ name: string; progress: CopyProgress; images: number; hidden: boolean; stop: AbortController } | null>(null)
   const duplicate = async (d: QaDoc) => {
-    const now = new Date().toISOString()
-    const copy: QaDoc = { ...structuredClone(d), id: uid(), interfaceName: `${d.interfaceName}_copy`, drive: undefined, createdAt: now, updatedAt: now }
-    await saveDoc(copy)
-    await load()
-    setToast(`Made a copy: ${sheetFileName(copy)}`)
+    setMenu(null)
+    if (copying) { setCopying((c) => c && { ...c, hidden: false }); return }
+    const stop = new AbortController()
+    const name = sheetFileName(d)
+    setCopying({ name, progress: { stage: 0, done: 0, total: 0 }, images: d.evidence.length, hidden: false, stop })
+    try {
+      const now = new Date().toISOString()
+      const { doc: copy, missing } = await copyDoc(
+        d.id,
+        (x) => ({ ...x, id: uid(), interfaceName: `${x.interfaceName}_copy`, drive: undefined, createdAt: now, updatedAt: now }),
+        { signal: stop.signal, onProgress: (progress) => setCopying((c) => (c && c.stop === stop ? { ...c, progress } : c)) },
+      )
+      await load()
+      setToast(`Made a copy: ${sheetFileName(copy)}${missing ? ` — ${missing} screenshot${missing === 1 ? '' : 's'} could not be read from the original and ${missing === 1 ? 'was' : 'were'} left out` : ''}`)
+    } catch (e) {
+      if (isCancelled(e)) setToast(`Copy of ${name} cancelled — nothing was saved.`)
+      else setError(`Could not make a copy of ${name}: ${(e as Error).message}`)
+    } finally {
+      setCopying((c) => (c?.stop === stop ? null : c))
+    }
   }
 
   return (
@@ -126,39 +160,34 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
           <NavItem active={view === 'clients'} icon={<Building2 size={18} />} onClick={() => go({ page: 'clients' })}>Client list</NavItem>
-          <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>{me.role === 'admin' ? 'Users' : 'My activity'}</NavItem>
+          <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>
+            {me.role === 'admin' ? 'Users' : 'My activity'}
+            {accessAsks > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white" title={`${accessAsks} access request${accessAsks === 1 ? '' : 's'}`}>{accessAsks}</span>}
+          </NavItem>
           <NavItem active={view === 'resolve'} icon={<ShieldAlert size={18} />} onClick={() => go({ page: 'resolve' })}>
             Resolver
             {toResolve + openComments > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white">{toResolve + openComments}</span>}
           </NavItem>
         </nav>
-        <div className="mt-auto flex items-center gap-2.5 rounded-2xl px-3 py-2" title={me.email}>
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#e8f0fe] text-xs font-medium text-[#1967d2]">{me.name.split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase()}</span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm">{me.name}</div>
-            <div className="truncate text-xs text-faint">{me.email}</div>
-          </div>
-          <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={16} /></IconButton>
-        </div>
-        <div className="space-y-2 px-4 py-3 text-xs text-faint">
-          <div className="flex items-start gap-1.5" title={storage ?? ''}>
-            <HardDrive size={14} className="mt-px shrink-0" />
-            <span className="break-all">{storage ? `Stored on ${storage}` : 'Storage server not reachable'}</span>
-          </div>
-          {driveConfigured() ? 'Google Sheets: ready (Share → Open in Google Sheets)' : 'Google Drive: not set up — see README. Download .xlsx works.'}
-        </div>
       </aside>
 
+      <div className="flex min-w-0 flex-1 flex-col">
+      {/* Top bar: the signed-in person, top right */}
+      <header className="flex h-16 shrink-0 items-center justify-end px-4">
+        <ProfileMenu />
+      </header>
       {/* Main surface */}
-      <main className="my-3 mr-3 flex min-w-0 flex-1 flex-col rounded-3xl bg-surface">
-        {view === 'library' ? (
-          <LibraryView />
-        ) : view === 'users' ? (
-          <UsersView />
-        ) : view === 'resolve' ? (
-          <ResolverView onChanged={() => { setIgnoreTick((n) => n + 1); void listDocs().then(setDocs, () => undefined); loadClients().then((l) => setClientList(l.clients), () => undefined) }} onPairs={setPairs} onOpenComments={setOpenComments} />
-        ) : view === 'clients' ? (
-          <ClientsView onOpenSheets={(c) => go({ page: 'home', client: c })} />
+      <main className="mr-3 mb-3 flex min-h-0 min-w-0 flex-1 flex-col rounded-3xl bg-surface">
+        {/* Each page fades in when you move to it. */}
+        <div key={view} className="qa-page flex min-h-0 min-w-0 flex-1 flex-col">
+        {view !== 'home' ? (
+          <Suspense fallback={<div className="px-8 py-6"><SkeletonRows /></div>}>
+            {view === 'library' ? <LibraryView />
+              : view === 'profile' ? <ProfileView />
+              : view === 'users' ? <UsersView />
+              : view === 'resolve' ? <ResolverView onChanged={() => { setIgnoreTick((n) => n + 1); void listDocs().then(setDocs, () => undefined); loadClients({ fresh: true }).then((l) => setClientList(l.clients), () => undefined) }} onPairs={setPairs} onOpenComments={setOpenComments} />
+              : <ClientsView onOpenSheets={(c) => go({ page: 'home', client: c })} />}
+          </Suspense>
         ) : (
           <>
             <div className="px-6 pt-6 text-center">
@@ -214,7 +243,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                   </div>
                 </div>
               ) : (
-                <table className="w-full min-w-[960px] table-fixed text-left">
+                <>
+                <table ref={paged.anchor} className="w-full min-w-[960px] table-fixed text-left">
                   <thead>
                     <tr className="border-b border-line text-sm text-ink">
                       <SortTh label="Name" k="name" sort={sort} onSort={onSort} className="px-4 py-3" />
@@ -227,8 +257,8 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                       <th className="w-12" />
                     </tr>
                   </thead>
-                  <tbody>
-                    {shown.map((d) => {
+                  <tbody key={paged.pageKey}>
+                    {paged.rows.map((d) => {
                       const p = progress(d)
                       return (
                         <tr key={d.id} onClick={() => go({ page: 'qa', id: d.id })} className="cursor-pointer border-b border-line text-sm hover:bg-hover">
@@ -251,7 +281,7 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                           <td className="relative pr-2" onClick={(e) => e.stopPropagation()}>
                             <IconButton label="More actions" onClick={(e) => { e.stopPropagation(); setMenu(menu === d.id ? null : d.id) }}><MoreVertical size={18} /></IconButton>
                             {menu === d.id && (
-                              <div className="absolute top-10 right-2 z-20 w-52 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
+                              <div className="qa-menu absolute top-10 right-2 z-20 w-52 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
                                 {d.drive && <MenuItem icon={<ExternalLink size={16} />} onClick={() => window.open(d.drive!.link, '_blank')}>Open in Google Sheets</MenuItem>}
                                 <MenuItem icon={<Copy size={16} />} onClick={() => duplicate(d)}>Make a copy</MenuItem>
                                 <MenuItem icon={<Trash2 size={16} />} onClick={() => setConfirmDelete(d)}>Delete</MenuItem>
@@ -263,26 +293,54 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
                     })}
                   </tbody>
                 </table>
+                </>
               )}
               {docs && docs.length > 0 && !shown.length && <p className="p-8 text-center text-muted">Nothing matches your search.</p>}
             </div>
+            {/* Fixed at the bottom of the page, outside the scrolling list. */}
+            {docs && docs.length > 0 && <Pager {...paged.pager} noun="sheet" footer className="rounded-b-3xl px-6" />}
           </>
         )}
+        </div>
       </main>
+      </div>
 
-      {creating && <NewQaDialog clients={clients} existing={docs ?? []} onClose={() => setCreating(false)} />}
+      {creating && <Suspense fallback={null}><NewQaDialog clients={clients} existing={docs ?? []} onClose={() => setCreating(false)} /></Suspense>}
       {importing && <Suspense fallback={null}><ImportDialog initialFile={importing.file} onClose={() => setImporting(null)} /></Suspense>}
       {confirmDelete && (
-        <Dialog
-          title="Delete QA sheet?"
+        <ConfirmDialog
           onClose={() => setConfirmDelete(null)}
-          footer={<>
-            <Button onClick={() => setConfirmDelete(null)}>Cancel</Button>
-            <Button variant="primary" onClick={async () => { await deleteDoc(confirmDelete.id); setConfirmDelete(null); await load() }}>Delete</Button>
-          </>}
+          ask={{
+            title: 'Delete QA sheet?',
+            body: <><b className="text-ink">{sheetFileName(confirmDelete)}</b> and its screenshots will be deleted from the storage server.{confirmDelete.drive && ' The copy in Google Drive is not touched.'}</>,
+            confirm: 'Delete', busyLabel: 'Deleting…',
+            run: async () => { await deleteDoc(confirmDelete.id); setToast(`Deleted ${sheetFileName(confirmDelete)}`); await load() },
+          }}
+        />
+      )}
+      {copying && !copying.hidden && (
+        <Dialog
+          title="Making a copy"
+          onClose={() => setCopying((c) => c && { ...c, hidden: true })}
+          footer={
+            <>
+              <Button onClick={() => { copying.stop.abort(); setCopying((c) => c && { ...c }) }} disabled={copying.stop.signal.aborted}>{copying.stop.signal.aborted ? 'Cancelling…' : 'Cancel copy'}</Button>
+              <Button variant="primary" onClick={() => setCopying((c) => c && { ...c, hidden: true })}>Continue in background</Button>
+            </>
+          }
         >
-          <p className="text-muted"><b className="text-ink">{sheetFileName(confirmDelete)}</b> and its screenshots will be deleted from the storage server.{confirmDelete.drive && ' The copy in Google Drive is not touched.'}</p>
+          <WaitPanel wait={copyWait(copying.name, copying.images, copying.progress)} />
         </Dialog>
+      )}
+      {copying?.hidden && (
+        <button
+          onClick={() => setCopying((c) => c && { ...c, hidden: false })}
+          className="fixed right-6 bottom-6 z-[60] flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm shadow-[0_1px_3px_rgba(0,0,0,.3),0_4px_8px_3px_rgba(0,0,0,.15)] hover:bg-hover"
+          title="Show the copy's progress"
+        >
+          <Loader2 size={16} className="animate-spin text-primary" />
+          Making a copy{copying.progress.stage > 0 && copying.progress.total ? ` · ${copying.progress.stage === 1 ? 'reading' : 'saving'} screenshot ${copying.progress.done} of ${copying.progress.total}` : '…'}
+        </button>
       )}
       {toast && <Toast onClose={() => setToast(null)}>{toast}</Toast>}
     </div>
@@ -296,6 +354,26 @@ function NavItem({ active, icon, children, onClick }: { active: boolean; icon: R
       {children}
     </button>
   )
+}
+
+/** The stages of making a copy, with how far the screenshots are. */
+function copyWait(name: string, images: number, p: CopyProgress): Wait {
+  const shots = (verb: string) => (p.total ? `${verb} ${p.done} of ${p.total}` : undefined)
+  return {
+    title: `Copying ${name}`,
+    at: p.stage === 2 && p.done === p.total && p.total > 0 ? 3 : p.stage === 2 && !images ? 3 : p.stage,
+    stages: [
+      { label: 'Read the sheet' },
+      { label: images ? `Read its ${images} screenshot${images === 1 ? '' : 's'}` : 'No screenshots to read', detail: shots('Read') },
+      { label: images ? 'Save the screenshots into the copy' : 'No screenshots to save', detail: shots('Saved') },
+      { label: 'Save the copy' },
+    ],
+    hints: [
+      [10, 'Every screenshot is read from the original and saved again into the copy, so sheets with many screenshots take a while.'],
+      [30, 'Still working. You can choose “Continue in background” and keep using the tool; a message shows when the copy is ready.'],
+      [60, 'A screenshot that does not come within 45 seconds is skipped (the message at the end says how many); one that cannot be saved is tried again once.'],
+    ],
+  }
 }
 
 function MenuItem({ icon, children, onClick }: { icon: ReactNode; children: ReactNode; onClick: () => void }) {

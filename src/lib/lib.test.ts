@@ -1,15 +1,16 @@
+import { AVATARS, avatarFor } from './avatars.ts'
 import { describe as group, expect, it } from 'vitest'
 import { describe, detectInterface } from './detect.ts'
 import { maskSecrets } from './mask.ts'
 
 group('detectInterface — names from the existing QA sheets', () => {
   const cases: [string, string, string[]][] = [
-    ['Calls_Report_19833_To_UltraTech_DataLake_File_Dev', 'API to File', ['bizom-token', 'bizom-report', 'bizom-report-s3', 'file-write', 'job']],
-    ['ActivityForm_Report_19841_To_UltraTech_DataLake_File_Dev', 'API to File', ['bizom-token', 'bizom-report', 'bizom-report-s3', 'file-write', 'job']],
-    ['Customer_SOA_Amruthanjan_File_To_Bizom_API_Dev', 'File to API', ['bizom-token', 'file-read', 'bizom-post', 'mapping', 'job']],
-    ['SecondarySale_RoyalCanin_File_To_Bizom_API_Dev', 'File to API', ['bizom-token', 'file-read', 'bizom-post', 'mapping', 'job']],
-    ['Product_Master_Navbharat_API_To_Bizom_API_Dev', 'API to API', ['bizom-token', 'client-get', 'bizom-post', 'mapping', 'job']],
-    ['Product_Master_ManKind_Prime_API_To_Bizom_API_Prod', 'API to API', ['bizom-token', 'client-get', 'bizom-post', 'mapping', 'job']],
+    ['Calls_Report_10833_To_StoneCrest_DataLake_File_Dev', 'API to File', ['bizom-token', 'bizom-report', 'bizom-report-s3', 'file-write', 'job']],
+    ['ActivityForm_Report_10841_To_StoneCrest_DataLake_File_Dev', 'API to File', ['bizom-token', 'bizom-report', 'bizom-report-s3', 'file-write', 'job']],
+    ['Customer_SOA_Kestrel_File_To_Bizom_API_Dev', 'File to API', ['bizom-token', 'file-read', 'bizom-post', 'mapping', 'job']],
+    ['SecondarySale_PetNova_File_To_Bizom_API_Dev', 'File to API', ['bizom-token', 'file-read', 'bizom-post', 'mapping', 'job']],
+    ['Product_Master_Sunvale_API_To_Bizom_API_Dev', 'API to API', ['bizom-token', 'client-get', 'bizom-post', 'mapping', 'job']],
+    ['Product_Master_Kindle_Prime_API_To_Bizom_API_Prod', 'API to API', ['bizom-token', 'client-get', 'bizom-post', 'mapping', 'job']],
     ['Attendance_Bizom_API_To_File_Dev', 'API to File', ['bizom-token', 'bizom-get', 'file-write', 'mapping', 'job']],
   ]
   for (const [name, flow, presets] of cases) {
@@ -22,10 +23,10 @@ group('detectInterface — names from the existing QA sheets', () => {
   }
 
   it('reads the report id and environment', () => {
-    const d = detectInterface('STCD_Orders_Report_19823_To_UltraTech_DataLake_File_Dev_11-12-2026.xlsx'.replace(/_\d{2}-\d{2}-\d{4}\.xlsx$/, ''))
-    expect(d.reportId).toBe('19823')
+    const d = detectInterface('STCD_Orders_Report_10823_To_StoneCrest_DataLake_File_Dev_11-12-2026.xlsx'.replace(/_\d{2}-\d{2}-\d{4}\.xlsx$/, ''))
+    expect(d.reportId).toBe('10823')
     expect(d.env).toBe('Dev')
-    expect(describe(d)).toBe('Bizom report 19823 → Client SFTP file')
+    expect(describe(d)).toBe('Bizom report 10823 → Client SFTP file')
   })
 
   it('reports names it cannot read', () => {
@@ -49,8 +50,13 @@ group('maskSecrets', () => {
   })
 
   it('keeps OIP template expressions', () => {
-    const url = "https://reports.bizom.in/reports/emailReport/19833?isDownload=1&access_token=${configs['0'].values['1'][0]}"
+    const url = "https://reports.bizom.in/reports/emailReport/10833?isDownload=1&access_token=${configs['0'].values['1'][0]}"
     expect(maskSecrets(url)).toBe(url)
+  })
+
+  it('masks other common secret headers and query keys', () => {
+    expect(maskSecrets('{"X-Auth-Token":["abc123"],"Ocp-Apim-Subscription-Key":["k9"],"Accept":["x"]}')).toBe('{"X-Auth-Token":["********"],"Ocp-Apim-Subscription-Key":["********"],"Accept":["x"]}')
+    expect(maskSecrets('https://api.x.com/v1/items?apikey=abc123&page=2&key=zz')).toBe('https://api.x.com/v1/items?apikey=********&page=2&key=********')
   })
 
   it('masks literal tokens in URLs and headers', () => {
@@ -58,11 +64,22 @@ group('maskSecrets', () => {
     expect(maskSecrets('Authorization: Bearer eyJabc.def')).toBe('Authorization: Bearer ********')
   })
 
+  it('masks form bodies and secret headers as OIP step history logs them', () => {
+    const f = '{grant_type=[client_credentials], scope=[https://x/.default], client_id=[abc-123], client_secret=[S3cr3t~x]}'
+    expect(maskSecrets(f)).toBe('{grant_type=[client_credentials], scope=[https://x/.default], client_id=[********], client_secret=[********]}')
+    expect(maskSecrets('{"X-API-SECRET":["k1"],"X-Access-Key-Secret":["k2"],"API-Key":["k3"]}')).not.toMatch(/k1|k2|k3/)
+  })
+
+  it('masks header lists as OIP step history logs them', () => {
+    const h = '{"Content-Type":["application/json"],"Authorization":["Basic dXNlcjpwYXNz"]}'
+    expect(maskSecrets(h)).toBe('{"Content-Type":["application/json"],"Authorization":["********"]}')
+  })
+
   it('masks SFTP connection strings like the sheets do', () => {
-    expect(maskSecrets('sftp_bizom-datalake|Pa55word|103.68.199.39|22|/NONPROD/staging/Calls|New|Processed|InProcess')).toBe(
-      'sftp_bi***|*****|103.68.199.39|22|/NONPROD/staging/Calls|New|Processed|InProcess',
+    expect(maskSecrets('sftp_bigdata-user|Pa55word|203.0.113.10|22|/NONPROD/staging/Calls|New|Processed|InProcess')).toBe(
+      'sftp_bi***|*****|203.0.113.10|22|/NONPROD/staging/Calls|New|Processed|InProcess',
     )
-    const already = 'royalca***|*****|integrationdata.bizom.in|22|/x|new'
+    const already = 'petnova***|*****|sftp.example.com|22|/x|new'
     expect(maskSecrets(already)).toBe(already)
   })
 
@@ -100,8 +117,8 @@ group('API USED cleaning', async () => {
   })
 
   it('formats an SFTP connection string, hiding the password', () => {
-    expect(formatSftp('bizom|Apar***#$|3.109.129.86|21|/files/Dev|DistributorOutstandingBalance|Processed')).toBe(
-      'Username: bizom\nPassword: ********\nHost: 3.109.129.86\nPort: 21\nPath: /files/Dev\nFolders: DistributorOutstandingBalance, Processed',
+    expect(formatSftp('bizom|Fake***#$|203.0.113.20|21|/files/Dev|DistributorOutstandingBalance|Processed')).toBe(
+      'Username: bizom\nPassword: ********\nHost: 203.0.113.20\nPort: 21\nPath: /files/Dev\nFolders: DistributorOutstandingBalance, Processed',
     )
     expect(formatSftp('not|a|connection')).toBeNull()
     expect(normalizeApiUsed('Username: bizom\nPassword: ********', 'SFTP connection')).toBe('Username: bizom\nPassword: ********')
@@ -109,7 +126,7 @@ group('API USED cleaning', async () => {
 })
 
 it('masks labelled password lines', () => {
-  expect(maskSecrets('Username: bizom\nPassword: Apar#$1\nHost: x')).toBe('Username: bizom\nPassword: ********\nHost: x')
+  expect(maskSecrets('Username: bizom\nPassword: Fake#$1\nHost: x')).toBe('Username: bizom\nPassword: ********\nHost: x')
 })
 
 it('prefills Bizom invalid-login response on the token step', async () => {
@@ -156,10 +173,10 @@ group('screenshot secret detection', async () => {
   })
 
   it('hides the password part of an SFTP string', () => {
-    const b = findSecretBoxes([line(0, 'bizom|Apar#$12|3.109.129.86|21|/files/Dev')], 0)
+    const b = findSecretBoxes([line(0, 'bizom|Fake#$12|203.0.113.20|21|/files/Dev')], 0)
     expect(b).toHaveLength(1)
     expect(b[0]!.x).toBe(10 + 6 * 8)
-    expect(b[0]!.w).toBe('Apar#$12'.length * 8)
+    expect(b[0]!.w).toBe('Fake#$12'.length * 8)
   })
 
   it('recognises credential-like words', () => {
@@ -167,5 +184,14 @@ group('screenshot secret detection', async () => {
     expect(looksLikeSecret('qu936iiq0260gbt4nsguq1536h9912ab')).toBe(true)
     expect(looksLikeSecret('2026-11-26T00:00:00.000')).toBe(false)
     expect(looksLikeSecret('DistributorOutstandingBalance')).toBe(false)
+  })
+})
+
+group('profile pictures', () => {
+  it('keeps the chosen one, otherwise picks the same one for an email every time', () => {
+    expect(avatarFor({ email: 'a@x.test', avatar: 'night' })).toBe('night')
+    expect(avatarFor({ email: 'a@x.test', avatar: 'not-a-picture' })).toBe(avatarFor({ email: 'A@x.test ' }))
+    const picked = new Set(Array.from({ length: 60 }, (_, i) => avatarFor({ email: `person${i}@x.test` })))
+    expect(picked.size).toBeGreaterThan(AVATARS.length / 2)
   })
 })

@@ -1,4 +1,4 @@
-import type { RemoteFs } from './storage/remoteFs.ts'
+import { readIfExists, type RemoteFs } from './storage/remoteFs.ts'
 import { StorageError } from './storage/connect.ts'
 
 /**
@@ -54,8 +54,9 @@ export class ClientStore {
 
   async get(): Promise<ClientList> {
     if (this.#cache && !this.#fresh) return this.#cache
-    if (!(await this.#fs.exists(this.#path))) return { version: 0, me: '', clients: [] }
-    const parsed = JSON.parse((await this.#fs.read(this.#path)).toString('utf8')) as Partial<ClientList>
+    const buf = await readIfExists(this.#fs, this.#path)
+    if (!buf) return { version: 0, me: '', clients: [] }
+    const parsed = JSON.parse(buf.toString('utf8')) as Partial<ClientList>
     this.#cache = {
       version: Number(parsed.version) || 0,
       me: String(parsed.me ?? ''),

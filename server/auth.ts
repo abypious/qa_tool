@@ -100,6 +100,38 @@ export function readSession(value: string | undefined, key: Buffer, now = Date.n
   }
 }
 
+// ───────── Access-request pass ─────────
+// Someone who signed in with Google but is not on the users list gets this short-lived pass instead of a
+// session. It is signed with a different key than sessions, so it can never be used as one: it only lets
+// them send (or update) their own request for access, under the email Google confirmed.
+
+export const REQUEST_COOKIE = 'qa_request'
+export const REQUEST_MINUTES = 30
+const requestKey = (key: Buffer) => createHmac('sha256', key).update('qa-tool access request v1').digest()
+
+export function signRequest(who: { email: string; name: string }, key: Buffer, now = Date.now()): string {
+  const body = Buffer.from(JSON.stringify({ e: normEmail(who.email), n: who.name.slice(0, 80), x: now + REQUEST_MINUTES * 60_000 })).toString('base64url')
+  return `${body}.${createHmac('sha256', requestKey(key)).update(body).digest('base64url')}`
+}
+
+export function readRequest(value: string | undefined, key: Buffer, now = Date.now()): { email: string; name: string } | null {
+  if (!value) return null
+  const [body, mac] = value.split('.')
+  if (!body || !mac) return null
+  const want = createHmac('sha256', requestKey(key)).update(body).digest()
+  const got = Buffer.from(mac, 'base64url')
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return null
+  try {
+    const s = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { e?: string; n?: string; x?: number }
+    return typeof s.e === 'string' && typeof s.x === 'number' && s.x > now ? { email: s.e, name: String(s.n ?? '') } : null
+  } catch {
+    return null
+  }
+}
+
+export const requestCookie = (value: string, secure: boolean, maxAgeSeconds = REQUEST_MINUTES * 60) =>
+  `${REQUEST_COOKIE}=${encodeURIComponent(value)}; Path=/api/access; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
+
 export function cookieOf(header: string | undefined, name: string): string | undefined {
   for (const part of (header ?? '').split(';')) {
     const i = part.indexOf('=')

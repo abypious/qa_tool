@@ -34,6 +34,8 @@ const cleanText = (t: unknown) => {
   if (s.length > MAX_TEXT) throw new StorageError('IO', `A comment can be at most ${MAX_TEXT} characters.`)
   return s
 }
+/** Shown instead of the name of someone who deleted their details. */
+export const FORMER = 'Former user'
 const newId = () => randomBytes(9).toString('base64url')
 
 export class CommentStore {
@@ -95,6 +97,25 @@ export class CommentStore {
       // A new answer from the reviewer opens the thread again.
       if (who.reviewer) c.resolved = null
       return c
+    })
+  }
+
+  /**
+   * A person deleted their details: their comments and replies stay (the thread still makes sense) but
+   * no longer say who wrote them. Returns how many entries were changed.
+   */
+  async forget(email: string): Promise<number> {
+    const mine = (by: string) => by.trim().toLowerCase() === email.trim().toLowerCase()
+    const touches = (c: Comment) => mine(c.by) || c.replies.some((r) => mine(r.by)) || (c.resolved && mine(c.resolved.by))
+    if (!(await this.#read()).comments.some(touches)) return 0
+    return this.#change((list) => {
+      let n = 0
+      for (const c of list) {
+        if (mine(c.by)) { c.by = ''; c.byName = FORMER; n++ }
+        for (const r of c.replies) if (mine(r.by)) { r.by = ''; r.byName = FORMER; n++ }
+        if (c.resolved && mine(c.resolved.by)) { c.resolved = { ...c.resolved, by: '', byName: FORMER }; n++ }
+      }
+      return n
     })
   }
 

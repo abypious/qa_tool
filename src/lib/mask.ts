@@ -4,7 +4,7 @@
  */
 
 const STARS = '********'
-const SECRET_KEYS = 'token|access_token|refresh_token|id_token|client|client_id|client_secret|secret|password|passwd|pwd|cookie|api_key|apikey|x-api-key|authorization'
+const SECRET_KEYS = 'token|access_token|access-token|accesstoken|refresh_token|id_token|auth_token|auth-token|authtoken|x-auth-token|x-access-token|api_token|apitoken|client|client_id|client_secret|clientsecret|secret|api_secret|app_secret|app_key|appkey|private_key|password|passwd|pwd|passkey|cookie|set-cookie|api_key|apikey|api-key|x-api-key|x-api-secret|x-access-key-secret|secret_key|subscription-key|ocp-apim-subscription-key|x-functions-key|authorization|proxy-authorization'
 
 const isTemplate = (v: string) => v.includes('${')
 
@@ -17,11 +17,19 @@ export function maskSecrets(text: string): string {
     v === '' || v === STARS || isTemplate(v) ? m : `${pre}${q}${STARS}${q}`,
   )
 
+  // JSON headers as OIP logs them: "Authorization":["Basic abc"]
+  out = out.replace(new RegExp(`(["'](?:${SECRET_KEYS})["']\\s*:\\s*\\[)([^\\]]*)\\]`, 'gi'), (_m, pre: string, list: string) =>
+    `${pre}${list.replace(/(["'])((?:\\.|(?!\1).)*)\1/g, (s: string, q: string, v: string) => (v === '' || v === STARS || isTemplate(v) ? s : `${q}${STARS}${q}`))}]`,
+  )
+
+  // Form bodies as OIP logs them: {grant_type=[client_credentials], client_secret=[abc]}
+  out = out.replace(new RegExp(`((?:^|[{,\\s])(?:${SECRET_KEYS}|username)=\\[)([^\\]]*)\\]`, 'gi'), (m, pre: string, v: string) => (v === '' || v === STARS || isTemplate(v) ? m : `${pre}${STARS}]`))
+
   // XML: <Password>abc</Password>
   out = out.replace(new RegExp(`<((?:${SECRET_KEYS}))>([^<]+)</\\1>`, 'gi'), (m, tag: string, v: string) => (isTemplate(v) ? m : `<${tag}>${STARS}</${tag}>`))
 
   // Query string / form: access_token=abc&…
-  out = out.replace(/([?&](?:access_token|token|password|client_secret|api_key)=)([^&\s"'<]+)/gi, (m, pre: string, v: string) =>
+  out = out.replace(/([?&](?:access_token|token|auth_token|api_token|apitoken|password|pwd|client_secret|secret|api_key|apikey|api-key|key|subscription-key|signature|sig)=)([^&\s"'<]+)/gi, (m, pre: string, v: string) =>
     isTemplate(v) || v === STARS ? m : `${pre}${STARS}`,
   )
 

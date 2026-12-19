@@ -14,8 +14,7 @@ import { getDoc, listDocs, saveDoc } from '../lib/store.ts'
 import { identical, sameQa } from '../lib/dupes.ts'
 import { ConflictDialog } from '../components/ConflictDialog.tsx'
 import { showNotice } from '../lib/notice.ts'
-import { sheetFileName, today, uid, type Evidence, type QaDoc } from '../lib/types.ts'
-import { normalizeName } from './NewQaDialog.tsx'
+import { sheetFileName, today, uid, type Evidence, type QaDoc, normalizeName } from '../lib/types.ts'
 
 /** Upload an existing QA sheet (.xlsx) and continue from it: everything is kept, change only what differs. */
 export function ImportDialog({ onClose, initialFile }: { onClose: () => void; initialFile?: File }) {
@@ -85,7 +84,7 @@ export function ImportDialog({ onClose, initialFile }: { onClose: () => void; in
       }
       const now = new Date().toISOString()
       const doc: QaDoc = {
-        // "JK cement" from the sheet is filed under the client list's "JK Cements".
+        // "QK tile" from the sheet is filed under the client list's "QK Tiles".
         id: uid(), ticketNo: ticketNo.trim(), client: snapClient(client, clientList), interfaceName: normalizeName(name).name, flow, owner,
         date: today(), ticketNotes: '', steps, evidence, createdAt: now, updatedAt: now,
       }

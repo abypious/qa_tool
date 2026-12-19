@@ -38,6 +38,8 @@ export async function connectSftp(cfg: SftpConfig, opts: { timeoutMs?: number } 
         return seenFingerprint === cfg.hostFingerprint
       },
     })
+    // Each operation in flight adds a few listeners; the sheet list keeps up to 16 reads going at once.
+    ;(client as unknown as { client?: { setMaxListeners(n: number): void } }).client?.setMaxListeners(64)
     return client
   } catch (err) {
     await client.end().catch(() => undefined) // connection never opened; nothing to report

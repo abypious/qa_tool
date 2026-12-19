@@ -1,3 +1,5 @@
+import type { OipLink } from './oip.ts'
+
 export const STATUSES = ['Passed', 'Partially passed', 'Failed'] as const
 export type Status = '' | (typeof STATUSES)[number]
 
@@ -62,6 +64,8 @@ export interface QaDoc {
   evidence: Evidence[]
   /** The Google Sheet made from this QA sheet; `hash` = content when it was last uploaded. */
   drive?: { fileId: string; link: string; savedAt: string; hash?: string }
+  /** The OIP job this sheet tests and which of its steps is which sheet step (team only). */
+  oip?: OipLink
   createdAt: string
   updatedAt: string
 }
@@ -88,4 +92,12 @@ export function progress(doc: QaDoc) {
   const all = doc.steps.flatMap((s) => s.cases)
   const count = (s: Status) => all.filter((c) => c.status === s).length
   return { total: all.length, passed: count('Passed'), partial: count('Partially passed'), failed: count('Failed'), open: count('') }
+}
+
+/** Accepts a pasted file name too: "STCD_X_To_Y_Dev_11-12-2026.xlsx" → "X_To_Y_Dev" (+ its date). */
+export function normalizeName(raw: string): { name: string; date?: string } {
+  let name = raw.trim().replace(/\.xlsx?$/i, '').replace(/^STCD_/i, '').replace(/\(\d+\)$/, '')
+  const m = name.match(/_(\d{2}-\d{2}-\d{4})$/)
+  if (m) name = name.slice(0, -m[0].length)
+  return { name, date: m?.[1] }
 }

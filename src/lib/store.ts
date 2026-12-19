@@ -10,7 +10,9 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
     res = await fetch(`/api${path}`, init)
-  } catch {
+  } catch (e) {
+    // Stopped on purpose (timed out or cancelled): say that, not "not reachable".
+    if (init?.signal?.aborted) throw e instanceof Error && e.name !== 'AbortError' ? e : new Error('it took too long')
     throw new Error('The QA Tool server is not reachable. Check your connection (locally: start it with “npm run dev”).')
   }
   if (res.status === 502 && !res.headers.get('content-type')?.includes('json')) throw new Error('The QA Tool server is not reachable. Check your connection (locally: start it with “npm run dev”).')
@@ -30,9 +32,28 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 const uploaded = new Map<string, Set<string>>()
 const markUploaded = (doc: QaDoc) => uploaded.set(doc.id, new Set(doc.evidence.map((e) => e.id)))
 
-export const storageInfo = () => api<{ storage: string; healthy: boolean }>('/health')
-
 export const listDocs = () => api<QaDoc[]>('/sheets')
+
+/**
+ * Requests started as the page opens, alongside "who am I?", instead of after it: on a server that has just
+ * woken up each request waits for the storage connection, so in a row they cost that wait twice.
+ * Used once, if still recent; a failure is dropped silently (the page asks again normally).
+ */
+const early = new Map<string, { at: number; p: Promise<unknown> }>()
+function takeEarly<T>(path: string): Promise<T> | undefined {
+  const e = early.get(path)
+  early.delete(path)
+  return e && Date.now() - e.at < 20_000 ? (e.p as Promise<T>) : undefined
+}
+export function startEarly(hash: string) {
+  const sheet = /^#\/(?:qa|review)\/([\w-]+)/.exec(hash)?.[1]
+  const path = sheet ? `/sheets/${sheet}?images=0` : /^#\/?(\?|$)/.test(hash || '#/') ? '/sheets' : null
+  if (!path) return
+  // Plain fetch: a "please sign in" here must not trigger anything; the sign-in check decides that.
+  const p = fetch(`/api${path}`).then(async (r) => { if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<unknown> })
+  p.catch(() => undefined)
+  early.set(path, { at: Date.now(), p })
+}
 
 /** Runs `fn` over `items`, at most `n` at a time. */
 async function pool<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
@@ -46,16 +67,46 @@ async function pool<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Prom
 
 const imageFile = (e: Evidence) => `${e.id.replace(/[^\w-]/g, '')}.${/^data:image\/jpe?g/.test(e.dataUrl) ? 'jpg' : 'png'}`
 
-async function uploadImage(docId: string, e: Evidence): Promise<string> {
-  const file = imageFile(e)
-  const body = await (await fetch(e.dataUrl)).blob()
-  await api(`/sheets/${docId}/images/${file}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body })
-  return file
+/** Longest wait for one screenshot to go up or come down before it counts as failed. */
+const IMAGE_TIMEOUT = 45_000
+/** For an upload: 45 s plus 30 s per MB (a slow connection still gets a big screenshot up), at most 4 minutes. */
+const uploadTimeout = (bytes: number) => Math.min(240_000, IMAGE_TIMEOUT + Math.ceil(bytes / 1_048_576) * 30_000)
+
+/** A signal that fires when `outer` does or after `ms`. */
+function within(ms: number, outer?: AbortSignal): AbortSignal {
+  const c = new AbortController()
+  const t = setTimeout(() => c.abort(new Error('it took too long')), ms)
+  const stop = () => { clearTimeout(t); c.abort(outer?.reason) }
+  if (outer?.aborted) stop()
+  else outer?.addEventListener('abort', stop, { once: true })
+  return c.signal
 }
 
-async function downloadImage(docId: string, e: Evidence): Promise<Evidence> {
+const cancelled = () => new DOMException('Cancelled', 'AbortError')
+export const isCancelled = (e: unknown) => (e as Error)?.name === 'AbortError' && (e as Error).message === 'Cancelled'
+
+/**
+ * Sends one screenshot; a failed or slow upload is tried once more before giving up. Cancelling does not
+ * cut an upload already under way (the server would still finish writing it): it only stops the retry.
+ */
+async function uploadImage(docId: string, e: Evidence, signal?: AbortSignal): Promise<string> {
+  const file = imageFile(e)
+  const body = await (await fetch(e.dataUrl)).blob()
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw cancelled()
+    try {
+      await api(`/sheets/${docId}/images/${file}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body, signal: within(uploadTimeout(body.size)) })
+      return file
+    } catch (err) {
+      if (signal?.aborted) throw cancelled()
+      if (attempt >= 1) throw new Error(`Screenshot “${e.name}” could not be sent to the server (${(err as Error).message}).`)
+    }
+  }
+}
+
+async function downloadImage(docId: string, e: Evidence, signal?: AbortSignal): Promise<Evidence> {
   if (!e.file) return e
-  const res = await fetch(`/api/sheets/${docId}/images/${e.file}`)
+  const res = await fetch(`/api/sheets/${docId}/images/${e.file}`, signal ? { signal: within(IMAGE_TIMEOUT, signal) } : undefined)
   if (!res.ok) return e // missing on the server: shown as an empty screenshot, like before
   const blob = await res.blob()
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -81,18 +132,32 @@ export function cachedDocs(): QaDoc[] | null {
   try { return JSON.parse(localStorage.getItem(LIST_CACHE) ?? 'null') as QaDoc[] | null } catch { return null }
 }
 export async function listDocsFresh(): Promise<QaDoc[]> {
-  const list = await listDocs()
+  const list = (await takeEarly<QaDoc[]>('/sheets')?.catch(() => undefined)) ?? await listDocs()
   try { localStorage.setItem(LIST_CACHE, JSON.stringify(list)) } catch { /* full: just not cached */ }
   return list
 }
 
 /** Saves run one after another, so an older save can never overwrite a newer one. */
 let queue: Promise<unknown> = Promise.resolve()
-export function saveDoc(doc: QaDoc): Promise<void> {
+export interface SaveOptions {
+  /** Screenshots sent so far, of how many. */
+  onUpload?: (done: number, total: number) => void
+  signal?: AbortSignal
+}
+export function saveDoc(doc: QaDoc, opts: SaveOptions = {}): Promise<void> {
   const run = async () => {
     const have = uploaded.get(doc.id) ?? new Set<string>()
     const fresh = doc.evidence.filter((e) => !have.has(e.id) && e.dataUrl)
-    const files = new Map(await pool(fresh, 4, async (e) => [e.id, await uploadImage(doc.id, e)] as const))
+    let sent = 0
+    opts.onUpload?.(0, fresh.length)
+    // Once cancelled, no new upload starts; the ones under way finish, so the caller can then clean up.
+    const files = new Map(await pool(fresh, 4, async (e) => {
+      if (opts.signal?.aborted) return [e.id, ''] as const
+      const file = await uploadImage(doc.id, e, opts.signal)
+      opts.onUpload?.(++sent, fresh.length)
+      return [e.id, file] as const
+    }))
+    if (opts.signal?.aborted) throw cancelled()
     const body: QaDoc = {
       ...doc,
       evidence: doc.evidence.map((e) => ({ ...e, dataUrl: '', ...(files.has(e.id) ? { file: files.get(e.id) } : {}) })),
@@ -145,7 +210,9 @@ export function backupSync(doc: QaDoc) {
 export async function getDoc(id: string, opts: { lazyImages?: boolean } = {}): Promise<QaDoc | undefined> {
   let doc: QaDoc | undefined
   try {
-    doc = await api<QaDoc>(`/sheets/${id}?images=0`)
+    const path = `/sheets/${id}?images=0`
+    const started = takeEarly<QaDoc>(path)
+    doc = (started && await started.catch(() => undefined)) || await api<QaDoc>(path)
     const meta = doc
     if (!opts.lazyImages) doc = { ...meta, evidence: await pool(meta.evidence, 6, (e) => downloadImage(id, e)) }
   } catch (e) {
@@ -164,6 +231,49 @@ export async function getDoc(id: string, opts: { lazyImages?: boolean } = {}): P
   await saveDoc(merged)
   localStorage.removeItem(backupKey(id))
   return merged
+}
+
+/** Where a copy is: 0 reading the sheet, 1 downloading screenshots, 2 uploading them and saving. */
+export interface CopyProgress { stage: 0 | 1 | 2; done: number; total: number }
+
+/**
+ * A new sheet with the same content as `id`, screenshots included. The pictures are downloaded from the
+ * original and uploaded again into the copy's own folder (the server keeps each sheet's screenshots apart).
+ * A screenshot that cannot be downloaded (or takes too long) is left out; their number comes back as
+ * `missing`. Cancelling through `signal` removes whatever of the copy already reached the server.
+ */
+export async function copyDoc(id: string, change: (d: QaDoc) => QaDoc, opts: { signal?: AbortSignal; onProgress?: (p: CopyProgress) => void } = {}): Promise<{ doc: QaDoc; missing: number }> {
+  const { signal, onProgress } = opts
+  const check = () => { if (signal?.aborted) throw cancelled() }
+  onProgress?.({ stage: 0, done: 0, total: 0 })
+  const meta = await getDoc(id, { lazyImages: true })
+  if (!meta) throw new Error('This QA sheet was not found on the server.')
+  check()
+  let got = 0
+  onProgress?.({ stage: 1, done: 0, total: meta.evidence.length })
+  const evidence = await pool(meta.evidence, 6, async (e) => {
+    const r = e.dataUrl ? e : await downloadImage(id, e, signal).catch(() => e)
+    check()
+    onProgress?.({ stage: 1, done: ++got, total: meta.evidence.length })
+    return r
+  })
+  check()
+  const original: QaDoc = { ...meta, evidence }
+  const ok = new Set(original.evidence.filter((e) => e.dataUrl).map((e) => e.id))
+  const missing = original.evidence.length - ok.size
+  const doc = change({
+    ...structuredClone(original),
+    evidence: original.evidence.filter((e) => ok.has(e.id)).map(({ file: _f, ...e }) => e),
+    steps: original.steps.map((s) => ({ ...s, cases: s.cases.map((c) => ({ ...c, evidence: c.evidence.filter((x) => ok.has(x)) })) })),
+  })
+  try {
+    await saveDoc(doc, { signal, onUpload: (done, total) => onProgress?.({ stage: 2, done, total }) })
+  } catch (e) {
+    // Nothing half-made is left behind: screenshots already sent are removed with the copy's folder.
+    await deleteDoc(doc.id).catch(() => undefined)
+    throw e
+  }
+  return { doc, missing }
 }
 
 // ───────── Sheets from the first version, which kept them in this browser (IndexedDB) ─────────

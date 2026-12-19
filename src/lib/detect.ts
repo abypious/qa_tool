@@ -1,8 +1,8 @@
 /**
  * Works out the kind of interface from its name, e.g.
- *   Calls_Report_19833_To_UltraTech_DataLake_File_Dev   → API to File  (Bizom report 19833 → SFTP file)
- *   Customer_SOA_Amruthanjan_File_To_Bizom_API_Dev       → File to API  (SFTP file → Bizom API)
- *   Product_Master_Navbharat_API_To_Bizom_API_Dev        → API to API   (client API → Bizom API)
+ *   Calls_Report_10833_To_StoneCrest_DataLake_File_Dev   → API to File  (Bizom report 10833 → SFTP file)
+ *   Customer_SOA_Kestrel_File_To_Bizom_API_Dev       → File to API  (SFTP file → Bizom API)
+ *   Product_Master_Sunvale_API_To_Bizom_API_Dev        → API to API   (client API → Bizom API)
  *   Attendance_Bizom_API_To_File_Dev                     → API to File  (Bizom API → SFTP file)
  */
 

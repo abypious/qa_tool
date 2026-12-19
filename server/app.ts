@@ -5,12 +5,15 @@ import { SftpFs, type RemoteFs } from './storage/remoteFs.ts'
 import { EXPORT_NAME, ID, IMAGE_FILE, MIME, SheetStore, type Sheet } from './sheets.ts'
 import { ClientStore } from './clients.ts'
 import { LibraryStore } from './library.ts'
-import { cookieOf, readSession, SESSION_COOKIE, sessionCookie, sessionKey, signSession, verifyGoogleIdToken } from './auth.ts'
-import { ActivityLog, UsersStore, type Activity, type User } from './users.ts'
+import { cookieOf, readRequest, readSession, REQUEST_COOKIE, requestCookie, SESSION_COOKIE, sessionCookie, sessionKey, signRequest, signSession, verifyGoogleIdToken } from './auth.ts'
+import { AccessRequestStore } from './accessRequests.ts'
+import { isAvatarId } from '../src/lib/avatars.ts'
+import { ActivityLog, fixedAdmin, UsersStore, type Activity, type User } from './users.ts'
 import { allowedOrigins, authUrl, clientSecret, exchangeCode, refreshAccess, TokenStore } from './google.ts'
 import { randomBytes } from 'node:crypto'
 import { CommentStore } from './comments.ts'
 import { forReviewer, reviewerRoute, reviewerScope, reviewerSees } from './access.ts'
+import { StepHistory, StepHistoryUnavailable } from './stepHistory.ts'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -22,7 +25,7 @@ declare module 'fastify' {
 }
 
 /** Routes that work without signing in. */
-const PUBLIC = new Set(['/api/auth/login', '/api/auth/me', '/api/auth/logout', '/api/auth/config', '/api/auth/start', '/api/auth/callback'])
+const PUBLIC = new Set(['/api/access/request', '/api/auth/login', '/api/auth/me', '/api/auth/logout', '/api/auth/config', '/api/auth/start', '/api/auth/callback'])
 const OAUTH_COOKIE = 'qa_oauth'
 const HINT_COOKIE = 'qa_hint'
 
@@ -30,7 +33,7 @@ const HINT_COOKIE = 'qa_hint'
  * The API between the web app and the SFTP folder. The browser never sees the SFTP credentials.
  * Used by server/main.ts (local, long-running) and api/index.ts (Vercel, serverless).
  */
-export function buildApp(opts: { serverless?: boolean; /** tests: storage in memory instead of SFTP */ testFs?: RemoteFs } = {}) {
+export function buildApp(opts: { serverless?: boolean; /** tests: storage in memory instead of SFTP */ testFs?: RemoteFs; /** tests: step history source */ stepHistory?: StepHistory } = {}) {
   const serverless = !!opts.serverless
   // Vercel takes at most 4.5 MB per request, so there screenshots and exports travel one piece at a time.
   const app = Fastify({ bodyLimit: (serverless ? 5 : 80) * 1024 * 1024, logger: opts.testFs ? false : { level: 'info' } })
@@ -48,8 +51,10 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
   const store = cfg && fs ? new SheetStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const clients = cfg && fs ? new ClientStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const library = cfg && fs ? new LibraryStore(fs, cfg.basePath, { fresh: serverless }) : undefined
+  const defaults = cfg && fs ? new LibraryStore(fs, cfg.basePath, { fresh: serverless, file: 'library-defaults.json' }) : undefined
   const users = cfg && fs ? new UsersStore(fs, cfg.basePath, { fresh: serverless }) : undefined
   const activity = cfg && fs ? new ActivityLog(fs, cfg.basePath) : undefined
+  const requests = cfg && fs ? new AccessRequestStore(fs, cfg.basePath) : undefined
   const comments = cfg && fs ? new CommentStore(fs, cfg.basePath) : undefined
   let key: Buffer | undefined
   try { key = sessionKey() } catch (e) { configError ||= (e as Error).message }
@@ -88,7 +93,7 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
     if (req.user?.role !== 'admin') { void reply.code(403).send({ message: 'Only admins can do this.' }); return false }
     return true
   }
-  const pub = (u: User) => ({ email: u.email, name: u.name, role: u.role, ...(u.role === 'reviewer' ? { clients: u.clients ?? [], envs: u.envs ?? [] } : {}) })
+  const pub = (u: User) => ({ email: u.email, name: u.name, role: u.role, ...(u.avatar ? { avatar: u.avatar } : {}), ...(u.role === 'reviewer' ? { clients: u.clients ?? [], envs: u.envs ?? [] } : {}) })
   const isReviewer = (req: { user?: User }) => req.user?.role === 'reviewer'
   /** A reviewer's clients (named ones + those in their environments), worked out once per request. */
   const scopes = new WeakMap<object, Promise<Set<string>>>()
@@ -115,7 +120,8 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
     }
     try {
       const user = await users!.find(who.email)
-      if (!user) return reply.code(403).send({ message: `${who.email} is not on the QA Tool's list of users. Ask an admin to add you.` })
+      // Not on the list: a pass to ask for access (the email is the one Google confirmed).
+      if (!user) return reply.code(403).header('set-cookie', requestCookie(signRequest(who, key!), secure(req))).send({ message: `${who.email} is not on the QA Tool's list of users.`, requestAccess: true })
       await users!.touch(user.email)
       await activity!.add(user.email, { action: 'signed in' }).catch(() => undefined)
       void reply.header('set-cookie', sessionCookie(signSession(user.email, key!), secure(req)))
@@ -164,7 +170,7 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
       const t = await exchangeCode(req.query.code, `${saved.origin}/api/auth/callback`)
       const who = await verifyGoogleIdToken(t.id_token ?? '')
       const user = await users!.find(who.email)
-      if (!user) return reply.header('set-cookie', clear).redirect(backTo('#/', `${who.email} is not on the QA Tool's list of users. Ask an admin to add you.`))
+      if (!user) return reply.header('set-cookie', [clear, requestCookie(signRequest(who, key!), secure(req))]).redirect('/?request_access=1#/')
       // Reviewers never use Drive through the tool: their permission is not kept.
       if (t.refresh_token && user.role !== 'reviewer') await tokens!.put(user.email, t.refresh_token)
       await users!.touch(user.email)
@@ -211,11 +217,102 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
     return { ok: true }
   })
 
+  // ───────── Your own profile ─────────
+
+  /** What the tool keeps about you: your entry in the users list, your recent activity, how many comments you wrote. */
+  app.get('/api/me', async (req, reply) => {
+    try {
+      const u = req.user!
+      const list = await users!.get()
+      const [recent, written] = await Promise.all([
+        activity!.recent(u.email).catch(() => []),
+        comments!.list().then((l) => l.reduce((n, c) => n + (c.by === u.email ? 1 : 0) + c.replies.filter((r) => r.by === u.email).length, 0)).catch(() => 0),
+      ])
+      const adder = list.users.find((x) => x.email === u.addedBy)
+      return {
+        ...pub(u),
+        addedBy: u.addedBy === 'ADMIN_EMAILS' ? 'server settings' : adder ? adder.name : u.addedBy,
+        addedAt: u.addedAt, lastLogin: u.lastLogin ?? null,
+        fixedAdmin: fixedAdmin(u.email), comments: written, activity: recent,
+      }
+    } catch (e) { return fail(reply, e) }
+  })
+
+  app.put<{ Body: { avatar?: string } }>('/api/me/avatar', async (req, reply) => {
+    const avatar = req.body?.avatar
+    if (!isAvatarId(avatar)) return reply.code(400).send({ message: 'Pick one of the pictures.' })
+    try { await users!.setAvatar(req.user!.email, avatar); return { avatar } } catch (e) { return fail(reply, e) }
+  })
+
+  /**
+   * Deletes your details: your users-list entry (you can no longer sign in), your activity history, your
+   * saved Google Drive sign-in and any access request. Your comments stay, shown as written by a former user.
+   * Sheets and library steps are the team's work and stay as they are.
+   */
+  app.delete<{ Body: { confirm?: string } }>('/api/me', async (req, reply) => {
+    const u = req.user!
+    if (String(req.body?.confirm ?? '').trim().toLowerCase() !== u.email) return reply.code(400).send({ message: 'Type your email address to confirm.' })
+    if (fixedAdmin(u.email)) return reply.code(409).send({ message: 'Your admin access is set in the server settings (ADMIN_EMAILS), so it cannot be deleted here. Ask whoever runs the server to remove your email from it first.' })
+    try {
+      await users!.forget(u.email)
+      // Signed out at once; the rest is cleaned up after (each part on its own, so one failure does not stop the others).
+      const left: string[] = []
+      await Promise.all([
+        activity!.forget(u.email).catch(() => left.push('activity history')),
+        tokens!.remove(u.email).catch(() => left.push('Google Drive sign-in')),
+        requests!.remove(u.email).catch(() => left.push('access request')),
+        comments!.forget(u.email).catch(() => left.push('names on comments')),
+      ])
+      app.log.info(`${u.email} deleted their details${left.length ? ` (not cleaned up: ${left.join(', ')})` : ''}`)
+      return reply.header('set-cookie', sessionCookie('', secure(req), 0)).send({ deleted: true, notCleaned: left })
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // ───────── Access requests ─────────
+
+  /** The person's own request pass (from a Google sign-in that was not on the list), if still valid. */
+  const passOf = (req: { headers: Record<string, string | string[] | undefined> }) => readRequest(cookieOf(String(req.headers.cookie ?? ''), REQUEST_COOKIE), key!)
+
+  // Always 200 (no pass is a normal answer on the sign-in screen).
+  app.get('/api/access/request', async (req, reply) => {
+    const who = passOf(req)
+    if (!who) return { pass: false }
+    try { return { pass: true, email: who.email, name: who.name, request: (await requests!.find(who.email)) ?? null } } catch (e) { return fail(reply, e) }
+  })
+
+  app.post<{ Body: { name?: string; reason?: string } }>('/api/access/request', async (req, reply) => {
+    const who = passOf(req)
+    if (!who) return reply.code(401).send({ message: 'Sign in with Google again to ask for access (the sign-in is only valid for 30 minutes).' })
+    try {
+      const name = String(req.body?.name ?? '').trim()
+      const reason = String(req.body?.reason ?? '').trim()
+      if (!name) return reply.code(400).send({ message: 'Give your name.' })
+      if (reason.length < 5) return reply.code(400).send({ message: 'Say briefly why you need access.' })
+      if (await users!.find(who.email)) return reply.code(409).send({ message: 'You already have access. Sign in again.' })
+      return await requests!.put({ email: who.email, name, reason })
+    } catch (e) { return fail(reply, e) }
+  })
+
+  app.get('/api/access/requests', async (req, reply) => {
+    if (!adminOnly(req, reply)) return reply
+    try { return await requests!.list() } catch (e) { return fail(reply, e) }
+  })
+
+  app.delete<{ Params: { email: string } }>('/api/access/requests/:email', async (req, reply) => {
+    if (!adminOnly(req, reply)) return reply
+    try {
+      const gone = await requests!.remove(req.params.email)
+      if (!gone) return reply.code(404).send({ message: 'That request is no longer open.' })
+      req.activity = { action: 'declined access request', target: `${gone.name} (${gone.email})` }
+      return reply.code(204).send()
+    } catch (e) { return fail(reply, e) }
+  })
+
   // ───────── Users (admins manage; everyone gets the names for the owner list) ─────────
 
   app.get('/api/people', async (_req, reply) => {
     // Client reviewers are not team members: they are not offered as sheet owners.
-    try { return (await users!.get()).users.filter((u) => u.role !== 'reviewer').map((u) => ({ email: u.email, name: u.name })) } catch (e) { return fail(reply, e) }
+    try { return (await users!.get()).users.filter((u) => u.role !== 'reviewer').map((u) => ({ email: u.email, name: u.name, ...(u.avatar ? { avatar: u.avatar } : {}) })) } catch (e) { return fail(reply, e) }
   })
 
   app.get('/api/users', async (req, reply) => {
@@ -234,6 +331,8 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
     try {
       const existed = !!(await users!.find(b.email))
       const saved = await users!.upsert(b, req.user!.email)
+      // Added: their access request (if any) is done.
+      await requests!.remove(b.email).catch((e: unknown) => app.log.warn({ err: e }, 'access request not cleared'))
       req.activity = { action: existed ? 'updated user' : 'added user', target: `${b.name.trim()} (${b.email.trim().toLowerCase()})${b.role === 'admin' ? ' · admin' : b.role === 'reviewer' ? ` · reviewer for ${[...(b.envs ?? []).map((e) => `all ${e}`), ...(b.clients ?? [])].join(', ')}` : ''}` }
       return saved
     } catch (e) { return fail(reply, e) }
@@ -402,6 +501,40 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
       req.activity = { action: 'changed step library', target: String(b.note ?? '').slice(0, 200) || undefined }
       return saved
     } catch (e) { return fail(reply, e) }
+  })
+
+  // Admins' edits of the default steps, kept apart from the team entries.
+  app.get('/api/library/defaults', async (_req, reply) => {
+    try { return await defaults!.get() } catch (e) { return fail(reply, e) }
+  })
+
+  app.put<{ Body: { version: number; presets: unknown[]; note?: string } }>('/api/library/defaults', async (req, reply) => {
+    if (!adminOnly(req, reply)) return
+    const b = req.body
+    if (!b || !Array.isArray(b.presets) || typeof b.version !== 'number') return reply.code(400).send({ message: 'The default steps sent to the server are not valid.' })
+    try {
+      const saved = await defaults!.save(b.presets, b.version)
+      req.activity = { action: 'changed default steps', target: String(b.note ?? '').slice(0, 200) || undefined }
+      return saved
+    } catch (e) { return fail(reply, e) }
+  })
+
+  // OIP step history (team only: reviewers never reach here, see access.ts). Read-only, masked by StepHistory.
+  const history = opts.stepHistory ?? new StepHistory()
+  const historyFail = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof StepHistoryUnavailable) return reply.code(503).send({ message: e.message, code: e.code })
+    app.log.error({ err: e }, 'step history')
+    return reply.code(502).send({ message: 'Step history could not be read; see the server log.', code: 'failed' })
+  }
+  const NUM = /^\d{1,10}$/
+  app.get<{ Params: { jobId: string }; Querystring: { days?: string } }>('/api/step-history/jobs/:jobId', async (req, reply) => {
+    if (!NUM.test(req.params.jobId)) return reply.code(400).send({ message: 'A job ID is a number, e.g. 6906.' })
+    const days = Math.min(60, Math.max(1, Number(req.query.days) || 30))
+    try { return await history.job(Number(req.params.jobId), days) } catch (e) { return historyFail(reply, e) }
+  })
+  app.get<{ Params: { jobId: string; runId: string } }>('/api/step-history/jobs/:jobId/runs/:runId', async (req, reply) => {
+    if (!NUM.test(req.params.jobId) || !NUM.test(req.params.runId)) return reply.code(400).send({ message: 'Job and run IDs are numbers.' })
+    try { return { calls: await history.run(Number(req.params.jobId), Number(req.params.runId)) } } catch (e) { return historyFail(reply, e) }
   })
 
   return { app, close: async () => { await app.close(); await fs?.close().catch(() => undefined) }, configError }

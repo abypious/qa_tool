@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import { AlertCircle, ArrowLeft, Check, ChevronDown, CloudUpload, Download, ExternalLink, Eye, FileSpreadsheet, LayoutGrid, List, Loader2, TriangleAlert } from 'lucide-react'
-import { go } from '../App.tsx'
+import { AlertCircle, ArrowLeft, Check, ClipboardCopy, ListOrdered, MessageSquareText, ChevronDown, CloudUpload, Download, ExternalLink, Eye, FileSpreadsheet, History, LayoutGrid, List, Loader2, TriangleAlert } from 'lucide-react'
+import { go, reviewLink } from '../App.tsx'
 import { LibraryPanel, DND_PRESET, DND_STEP } from '../components/LibraryPanel.tsx'
 import { StepCard, type StepActions } from '../components/StepCard.tsx'
-import { AutoText, BuilderSkeleton, Button, cx, Dialog, Field, inputCls, Toast, OwnerSelect } from '../components/ui.tsx'
+import { AutoText, BuilderSkeleton, Button, Collapse, ConfirmDialog, cx, Dialog, Field, inputCls, Toast, OwnerSelect, type Confirm } from '../components/ui.tsx'
 import { SheetEditor } from './SheetEditor.tsx'
+import { StepHistoryPanel } from '../components/StepHistoryPanel.tsx'
 import { takeNotice } from '../lib/notice.ts'
 import { copyCase, findCase, moveCase, removeCase, removeImage } from '../lib/docOps.ts'
+import type { CaseNav } from '../components/CaseRow.tsx'
 import { RedactDialog } from '../components/RedactDialog.tsx'
 import { reviewDoc, type Issue } from '../lib/checks.ts'
 import { FLOWS } from '../lib/detect.ts'
@@ -15,7 +17,7 @@ import { fingerprint, hash } from '../lib/dupes.ts'
 import { imagesFrom, readImage } from '../lib/images.ts'
 import { STAGE, stageOf } from '../lib/stage.ts'
 import { PresetIcon } from '../components/PresetIcon.tsx'
-import { apiSide, idsOutside, presetById, sideTcId, stepFromPreset, tagApiCases, uniqueTcIds, useLibrary } from '../lib/library.ts'
+import { apiSide, idsOutside, presetById, renumberTcIds, sideTcId, stepFromPreset, tagApiCases, tcIdCounts, uniqueTcIds, useLibrary } from '../lib/library.ts'
 import { backupSync, getDoc, loadImages, saveDoc, saveExport } from '../lib/store.ts'
 import { progress, sheetFileName, uid, type Evidence, type QaDoc, type Step, ownerOf, type TestCase, ticketUrl } from '../lib/types.ts'
 
@@ -30,7 +32,9 @@ export function Builder({ id }: { id: string }) {
   const [dragging, setDragging] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [viewing, setViewing] = useState<Evidence | null>(null)
-  const [dialog, setDialog] = useState<null | 'share'>(null)
+  /** Asked before removing a step, a filled-in test case or a screenshot (the list view has no undo). */
+  const [ask, setAsk] = useState<Confirm | null>(null)
+  const [dialog, setDialog] = useState<null | 'share' | 'history'>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [copiedCase, setCopiedCase] = useState<TestCase | null>(null)
   const [showNotes, setShowNotes] = useState(false)
@@ -66,21 +70,27 @@ export function Builder({ id }: { id: string }) {
   }, [id])
   const [imagesLeft, setImagesLeft] = useState(0)
 
-  // Autosave (debounced), flushed right away when leaving the page or closing the tab.
+  // Autosave (debounced), flushed right away when leaving the page or closing the tab. While one save is on
+  // its way, newer changes wait and only the latest of them is sent after it (no save of in-between versions).
   const pending = useRef<QaDoc | null>(null)
-  const flush = useCallback(() => {
+  const inFlight = useRef(false)
+  const flush = useCallback((now = false) => {
     const d = pending.current
-    if (!d) return
+    if (!d || (inFlight.current && !now)) return
     pending.current = null
+    inFlight.current = true
     saveDoc(d).then(
       () => { setSaveState((s) => (pending.current ? s : 'saved')); setError(undefined) },
       (e: Error) => {
         setSaveState('error')
         setError(`Not saved: ${e.message} Retrying…`)
-        // Try again with the newest version unless the user has already changed something (that save retries anyway).
-        if (!pending.current) { pending.current = d; retry.current = setTimeout(() => flushRef.current(), 5000) }
+        // Try again with the newest version unless the user has already changed something (that save goes next anyway).
+        if (!pending.current) retry.current = setTimeout(() => { pending.current ??= d; flushRef.current() }, 5000)
       },
-    )
+    ).finally(() => {
+      inFlight.current = false
+      if (pending.current) flushRef.current()
+    })
   }, [])
   const retry = useRef<ReturnType<typeof setTimeout>>(undefined)
   const flushRef = useRef(flush)
@@ -96,13 +106,13 @@ export function Builder({ id }: { id: string }) {
     lastSaved.current = sig
     pending.current = doc
     setSaveState('saving')
-    const t = setTimeout(flush, 400)
+    const t = setTimeout(flush, 1000)
     return () => clearTimeout(t)
   }, [doc, flush])
   useEffect(() => {
-    const onHide = () => { if (pending.current) backupSync(pending.current); flush() }
+    const onHide = () => { if (pending.current) backupSync(pending.current); flush(true) }
     window.addEventListener('pagehide', onHide)
-    return () => { window.removeEventListener('pagehide', onHide); flush() }
+    return () => { window.removeEventListener('pagehide', onHide); flush(true) }
   }, [flush])
 
   const mutate = useCallback((fn: (d: QaDoc) => QaDoc) => setDoc((d) => (d ? { ...fn(d), updatedAt: new Date().toISOString() } : d)), [])
@@ -187,6 +197,31 @@ export function Builder({ id }: { id: string }) {
   const evidenceMap = useMemo(() => new Map((doc?.evidence ?? []).map((e) => [e.id, e])), [doc?.evidence])
   const stepList = useMemo(() => (doc?.steps ?? []).map((s) => ({ id: s.id, title: s.title })), [doc?.steps])
   const allTcIds = useMemo(() => (doc?.steps ?? []).flatMap((s) => s.cases.map((c) => c.tcId)), [doc?.steps])
+  const repeatedIds = useMemo(() => [...tcIdCounts(allTcIds).values()].filter((n) => n > 1).length, [allTcIds])
+
+  /** Numbers every ID family 001, 002… in sheet order, after showing what changes. */
+  function askRenumber() {
+    if (!doc) return
+    const { changes } = renumberTcIds(doc.steps)
+    if (!changes.length) { setToast('Test case IDs are already in order'); return }
+    const shown = changes.slice(0, 8)
+    setAsk({
+      title: `Renumber ${changes.length} test case ID${changes.length === 1 ? '' : 's'}?`,
+      body: (
+        <>
+          <p>Every ID series (TC_BZ_API_, TC_CL_API_, TC_REQ_ …) is numbered from 001 in the order the test cases appear. IDs without a number at the end stay as they are.</p>
+          <ul className="mt-3 space-y-0.5 font-mono text-xs">
+            {shown.map(([from, to], i) => <li key={i}>{from} → <b>{to}</b></li>)}
+            {changes.length > shown.length && <li className="font-sans text-muted">and {changes.length - shown.length} more</li>}
+          </ul>
+          {doc.drive && <p className="mt-3 text-muted">The Google Sheet changes next time you share.</p>}
+        </>
+      ),
+      confirm: 'Renumber',
+      danger: false,
+      run: () => { mutate((d) => ({ ...d, steps: renumberTcIds(d.steps).steps })); setToast(`Renumbered ${changes.length} test case ID${changes.length === 1 ? '' : 's'}`) },
+    })
+  }
 
   if (doc === undefined) return error ? <div className="grid h-full place-items-center p-6 text-center text-fail">{error}</div> : <BuilderSkeleton />
   if (doc === null) {
@@ -218,10 +253,21 @@ export function Builder({ id }: { id: string }) {
       openCase(c.id)
     },
     updateCase: (caseId, patch) => mapStep(step.id, (s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, ...patch } : c)) })),
-    removeCase: (caseId) => mutate((d) => removeCase(d, caseId)),
+    removeCase: (caseId) => {
+      const c = step.cases.find((x) => x.id === caseId)
+      const del = () => mutate((d) => removeCase(d, caseId))
+      const filled = c && (c.input.trim() || c.expected.trim() || c.actual.trim() || c.remarks.trim() || c.status || c.evidence.length)
+      if (!filled) return del()
+      setAsk({ title: `Delete test case ${c.tcId || ''}?`.replace(' ?', '?'), body: `Its inputs, actual output${c.evidence.length ? `, ${c.evidence.length} screenshot${c.evidence.length === 1 ? '' : 's'}` : ''} and status are removed from this sheet.`, confirm: 'Delete', run: del })
+    },
     addImages: (caseId, files) => addImages(step.id, caseId, files),
     maskImage: (caseId, image) => setRedactQueue((q) => [...q, { stepId: step.id, caseId, image, replaces: image.id }]),
-    removeImage: (caseId, evId) => mutate((d) => removeImage(d, evId, caseId)),
+    removeImage: (caseId, evId) => setAsk({
+      title: 'Remove screenshot?',
+      body: `“${doc.evidence.find((e) => e.id === evId)?.name ?? 'Screenshot'}” is removed from this test case${(imageUses.get(evId) ?? 0) > 1 ? ' (other test cases that use it keep it)' : ''}.`,
+      confirm: 'Remove',
+      run: () => mutate((d) => removeImage(d, evId, caseId)),
+    }),
     dropCase: (dragged, before, copy) => {
       if (!dragged) return
       mutate((d) => {
@@ -258,9 +304,14 @@ export function Builder({ id }: { id: string }) {
       mutate((d) => moveCase(d, caseId, stepId, null))
       setToast(`Moved to ${doc.steps.find((s) => s.id === stepId)?.title ?? 'step'}`)
     },
-    remove: () => mutate((d) => {
-      const gone = new Set(step.cases.flatMap((c) => c.evidence))
-      return { ...d, evidence: d.evidence.filter((e) => !gone.has(e.id)), steps: d.steps.filter((s) => s.id !== step.id) }
+    remove: () => setAsk({
+      title: `Remove step ${step.title}?`,
+      body: `Its ${step.cases.length} test case${step.cases.length === 1 ? '' : 's'}${step.cases.some((c) => c.evidence.length) ? ' and their screenshots' : ''} are removed from this sheet.`,
+      confirm: 'Remove step',
+      run: () => mutate((d) => {
+        const gone = new Set(step.cases.flatMap((c) => c.evidence))
+        return { ...d, evidence: d.evidence.filter((e) => !gone.has(e.id)), steps: d.steps.filter((s) => s.id !== step.id) }
+      }),
     }),
     duplicate: () => mutate((d) => {
       const copy: Step = { ...structuredClone(step), id: uid(), cases: step.cases.map((c) => ({ ...c, id: uid(), evidence: [], status: '', actual: '' })) }
@@ -274,11 +325,29 @@ export function Builder({ id }: { id: string }) {
   const p = progress(doc)
   // Blocks view: the chosen step (the first one until a block is clicked).
   const shownStep = doc.steps.find((s) => s.id === chosenStep) ?? doc.steps[0]
+
+  // Previous / next test case: in sheet order, across steps.
+  const allCases = doc.steps.flatMap((s) => s.cases.map((c) => ({ c, step: s })))
+  const goToCase = (caseId: string, stepId: string) => {
+    openCase(caseId)
+    setChosenStep(stepId)
+    requestAnimationFrame(() => document.getElementById(`case-${caseId}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+  }
+  const caseNav = (caseId: string): CaseNav | undefined => {
+    const at = allCases.findIndex((x) => x.c.id === caseId)
+    if (at < 0) return undefined
+    const here = allCases[at]!.step
+    const link = (x: (typeof allCases)[number] | undefined) => x && {
+      label: `${x.c.tcId || 'test case'}${x.step.id !== here.id ? ` (${x.step.title})` : ''}`,
+      go: () => goToCase(x.c.id, x.step.id),
+    }
+    return { prev: link(allCases[at - 1]), next: link(allCases[at + 1]), position: `${at + 1} of ${allCases.length}` }
+  }
   let n = 0
   const numbers = doc.steps.map((s) => ((presetById(s.presetId)?.numbered ?? true) && s.cases.length ? ++n : null))
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="qa-fade flex h-full flex-col">
       {/* Top bar */}
       <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-surface px-3">
         <Button variant="text" className="px-2 text-muted" onClick={() => go({ page: 'home' })} aria-label="Back to home"><ArrowLeft size={20} /></Button>
@@ -298,6 +367,7 @@ export function Builder({ id }: { id: string }) {
             {p.failed > 0 && <span className="text-fail">{p.failed} failed</span>}
             <span className="text-faint">{p.open} open</span>
           </div>
+          <Button variant="outline" icon={<History size={18} />} onClick={() => setDialog('history')} title={doc.oip ? `OIP job ${doc.oip.jobId}` : 'Link the OIP job and fill test cases from its step history'}>Step history{doc.oip ? ` · ${doc.oip.jobId}` : ''}</Button>
           <Button variant="outline" icon={<Eye size={18} />} onClick={() => setSheetOpen(true)}>Preview</Button>
           <Button variant="primary" icon={<CloudUpload size={18} />} onClick={() => setDialog('share')}>Share</Button>
         </div>
@@ -339,13 +409,17 @@ export function Builder({ id }: { id: string }) {
               <button onClick={() => setShowNotes(!showNotes)} className="mt-3 flex items-center gap-1 text-xs font-medium text-primary">
                 <ChevronDown size={14} className={cx('transition-transform', !showNotes && '-rotate-90')} /> Ticket details {doc.ticketNotes ? '' : '(empty)'}
               </button>
-              {showNotes && <AutoText className="mt-2 min-h-20" value={doc.ticketNotes} onChange={(e) => mutate((d) => ({ ...d, ticketNotes: e.target.value }))} placeholder="Paste the Redmine description and comments here for reference." />}
+              <Collapse open={showNotes}><AutoText className="mt-2 min-h-20" value={doc.ticketNotes} onChange={(e) => mutate((d) => ({ ...d, ticketNotes: e.target.value }))} placeholder="Paste the Redmine description and comments here for reference." /></Collapse>
             </section>
 
             {/* Steps with drop zones */}
             {doc.steps.length > 0 && (
               <div className="flex items-center gap-3 pt-1">
                 <span className="text-xs font-medium text-muted">{doc.steps.length} step{doc.steps.length > 1 ? 's' : ''}</span>
+                {repeatedIds > 0 && <span className="flex items-center gap-1 text-xs font-medium text-fail"><TriangleAlert size={13} /> {repeatedIds} repeated ID{repeatedIds === 1 ? '' : 's'}</span>}
+                <button onClick={askRenumber} className="flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-primary hover:bg-hover" title="Number every test case ID series 001, 002… in sheet order">
+                  <ListOrdered size={15} /> Renumber IDs
+                </button>
                 <div className="ml-auto flex overflow-hidden rounded-full border border-line bg-surface" role="radiogroup" aria-label="Show steps as">
                   {([['list', 'List', <List size={15} key="l" />], ['blocks', 'Blocks', <LayoutGrid size={15} key="b" />]] as const).map(([v, label, icon]) => (
                     <button key={v} role="radio" aria-checked={view === v} onClick={() => setView(v)} className={cx('flex h-8 items-center gap-1.5 border-l border-line px-3 text-xs first:border-l-0', view === v ? 'bg-primary-soft font-medium text-[#001d35]' : 'text-muted hover:bg-hover')}>
@@ -389,6 +463,7 @@ export function Builder({ id }: { id: string }) {
                   actions={stepActions(s, i)}
                   steps={stepList}
                   copied={copiedCase ? copiedCase.tcId || 'test case' : null}
+                  caseNav={caseNav}
                 />
                 {view === 'list' && <DropZone active={dragging} onDrop={(t) => (t.preset ? insertPreset(t.preset, i + 1) : t.step && moveStep(t.step, i + 1))} />}
               </div>
@@ -454,6 +529,24 @@ export function Builder({ id }: { id: string }) {
           onDownloaded={(where) => { setDialog(null); setToast(where ? `Downloaded .xlsx · copy saved to ${where}` : 'Downloaded .xlsx') }}
         />
       )}
+      {dialog === 'history' && (
+        <Dialog title="OIP step history" wide onClose={() => setDialog(null)} footer={<Button variant="primary" onClick={() => setDialog(null)}>Done</Button>}>
+          <StepHistoryPanel
+            mode="sheet"
+            steps={doc.steps}
+            link={doc.oip}
+            onLink={(oip) => mutate((d) => ({ ...d, oip }))}
+            onFill={(r) => mutate((d) => ({ ...d, steps: r.steps }))}
+            onUseCall={(caseId, text) => {
+              mutate((d) => ({ ...d, steps: d.steps.map((s) => ({ ...s, cases: s.cases.map((c) => (c.id === caseId ? { ...c, actual: text } : c)) })) }))
+              const f = findCase(doc, caseId)
+              setToast(`Put into ACTUAL OUTPUT of ${f?.c.tcId ?? 'the test case'}`)
+            }}
+            sheetId={doc.id}
+          />
+        </Dialog>
+      )}
+      {ask && <ConfirmDialog ask={ask} onClose={() => setAsk(null)} />}
       {toast && <Toast onClose={() => setToast(null)}>{toast}</Toast>}
     </div>
   )
@@ -569,6 +662,7 @@ function ShareDialog({ doc, imagesLeft, onClose, onJump, onSaved, onDownloaded }
       </>}
     >
       <div className="space-y-3 text-sm">
+        <TicketComment doc={doc} />
         <p className="text-muted">File name: <b className="text-ink">{sheetFileName(doc)}</b></p>
         {imagesLeft > 0 && <p className="flex items-center gap-2 text-muted"><Loader2 size={14} className="animate-spin" /> Loading {imagesLeft} screenshot{imagesLeft === 1 ? '' : 's'} — the sheet can be shared once they are in.</p>}
         {doc.drive && (
@@ -598,6 +692,47 @@ function ShareDialog({ doc, imagesLeft, onClose, onJump, onSaved, onDownloaded }
         {error && <p className="rounded-lg bg-fail-soft p-3 text-fail">{error}</p>}
       </div>
     </Dialog>
+  )
+}
+
+/** The ticket update after QA, as the team writes it, with the link to the sheet's review page. */
+export const ticketComment = (link: string) => `Please find the updated Testcase Document ${link}\nPlease let me know if any testcases needs to be added.`
+
+/** Ready-to-paste ticket comment: points at the review page (read and comment, report download) instead of a file. */
+function TicketComment({ doc }: { doc: QaDoc }) {
+  const link = reviewLink(doc.id)
+  const ticket = ticketUrl(doc.ticketNo)
+  const [text, setText] = useState(() => ticketComment(link))
+  const [copied, setCopied] = useState<'' | 'text' | 'link'>('')
+  const copy = async (what: 'text' | 'link') => {
+    const value = what === 'text' ? text : link
+    try { await navigator.clipboard.writeText(value) } catch {
+      // No clipboard permission (e.g. plain http): copy through a hidden text box instead.
+      const t = document.createElement('textarea'); t.value = value; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove()
+    }
+    setCopied(what)
+    setTimeout(() => setCopied((c) => (c === what ? '' : c)), 2000)
+  }
+  return (
+    <section className="rounded-2xl border border-line p-3" aria-label="Ticket comment">
+      <div className="flex items-center gap-2">
+        <MessageSquareText size={16} className="text-primary" />
+        <span className="font-medium">Ticket comment</span>
+        <a href={link} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 text-xs font-medium text-primary hover:underline">Open review page <ExternalLink size={12} /></a>
+      </div>
+      <p className="mt-1 text-xs text-muted">Paste this in the ticket. The link opens this sheet’s review page: reviewers and the team can read it, comment and download the report.</p>
+      <AutoText className="mt-2 min-h-16 text-sm" value={text} onChange={(e) => setText(e.target.value)} aria-label="Ticket comment text" />
+      <div className="mt-2 flex items-center justify-end gap-2">
+        <Button className="h-8 px-3" icon={copied === 'link' ? <Check size={15} /> : undefined} onClick={() => void copy('link')}>{copied === 'link' ? 'Link copied' : 'Copy link only'}</Button>
+        <Button variant="primary" className="h-8 px-3" icon={copied === 'text' ? <Check size={15} /> : <ClipboardCopy size={15} />} onClick={() => void copy('text')}>{copied === 'text' ? 'Copied' : 'Copy comment'}</Button>
+        {ticket && (
+          <a href={ticket} target="_blank" rel="noreferrer" title={`Open ticket #${doc.ticketNo.replace(/^#/, '')} in Redmine to paste the comment`}
+            className="flex h-8 items-center gap-1 rounded-full border border-line px-3 text-xs font-medium text-primary hover:bg-hover">
+            Open ticket <ExternalLink size={13} />
+          </a>
+        )}
+      </div>
+    </section>
   )
 }
 

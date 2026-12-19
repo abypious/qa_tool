@@ -1,7 +1,9 @@
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { buildSheet, COLUMNS, STATUS_COLORS } from './sheetModel.ts'
-import { STATUSES, TEST_TYPES, type QaDoc } from './types.ts'
+import { maskSecrets } from './mask.ts'
+import { progress, sheetFileName, STATUSES, TEST_TYPES, type QaDoc, type Status } from './types.ts'
+import type { Comment } from './comments.ts'
 
 /** Writes the QA workbook in the team's current layout (Sheet1 = test cases, Sheet2.. = evidence). */
 
@@ -55,11 +57,13 @@ export function colAWidth(model: { header: [string, string][]; rows: { stepLabel
  * instead the cells keep their plain text ("Sheet6", "← back to Sheet1") and the links are set after
  * the upload (drive.ts setTabLinks), when the tabs have their ids.
  */
-export async function buildWorkbook(doc: QaDoc, opts: { forGoogle?: boolean } = {}): Promise<Blob> {
+export async function buildWorkbook(doc: QaDoc, opts: { forGoogle?: boolean; report?: ReportInfo } = {}): Promise<Blob> {
   const model = buildSheet(doc)
   const wb = new ExcelJS.Workbook()
   wb.creator = 'QA Tool'
   wb.created = new Date()
+  // A report opens on its summary: the tab is added first, filled once Sheet1's rows are known.
+  const summary = opts.report ? wb.addWorksheet('Summary', { views: [{ showGridLines: false }] }) : undefined
 
   const ws = wb.addWorksheet('Sheet1', { views: [{ state: 'frozen', ySplit: 6 }] })
   ws.columns = [colAWidth(model), 18, 34, 34, 60, 16, 34, 26, 14].map((width) => ({ width }))
@@ -150,6 +154,7 @@ export async function buildWorkbook(doc: QaDoc, opts: { forGoogle?: boolean } = 
     }
     let row = 2 // 0-based anchor row for images
     for (const img of ev.images) {
+      if (!img.dataUrl) continue // not downloaded: left out rather than failing the whole file
       const ext = img.dataUrl.startsWith('data:image/jpeg') ? 'jpeg' : 'png'
       const id = wb.addImage({ base64: img.dataUrl, extension: ext })
       const scale = Math.min(1, 1100 / img.width)
@@ -158,6 +163,11 @@ export async function buildWorkbook(doc: QaDoc, opts: { forGoogle?: boolean } = 
       s.addImage(id, { tl: { col: 0, row }, ext: { width: w, height: h } })
       row += Math.ceil(h / 20) + 2 // default row ≈ 20 px
     }
+  }
+
+  if (summary && opts.report) {
+    writeSummary(summary, doc, model.rows.map((row, i) => ({ caseId: row.caseId, row: first + i })), opts.report)
+    writeComments(wb.addWorksheet('Comments', { views: [{ state: 'frozen', ySplit: 1 }] }), opts.report.comments, rowOf)
   }
 
   const buf = await internalLinks(await wb.xlsx.writeBuffer() as ArrayBuffer)
@@ -195,4 +205,164 @@ export function downloadBlob(blob: Blob, fileName: string) {
   a.download = fileName
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
+
+/** What a report adds to the shared workbook: the comments on the sheet, and who made it. */
+export interface ReportInfo { comments: Comment[]; by: string; at?: Date }
+
+/** The detailed report: Summary tab, the sheet as shared (Sheet1 + screenshot tabs), and a Comments tab. */
+export const buildReport = (doc: QaDoc, report: ReportInfo) => buildWorkbook(doc, { report })
+
+export const reportFileName = (doc: QaDoc) => `${sheetFileName(doc)}_Report.xlsx`
+
+const STATUS_LABEL: Record<Status, string> = { Passed: 'Passed', 'Partially passed': 'Partially passed', Failed: 'Failed', '': 'Not tested yet' }
+const dateTime = (d: Date | string) => new Date(d).toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+const link = (text: string, row: number | undefined) => (row ? { text, hyperlink: `#'Sheet1'!B${row}`, tooltip: 'Open the test case on Sheet1' } : text)
+const linkFont = { name: FONT, color: { argb: 'FF1155CC' }, underline: true }
+
+function heading(ws: ExcelJS.Worksheet, r: number, text: string) {
+  ws.mergeCells(r, 1, r, 7)
+  const c = ws.getCell(r, 1)
+  c.value = text
+  c.font = { name: FONT, size: 13, bold: true, color: { argb: 'FF1F3864' } }
+  c.border = { bottom: { style: 'medium', color: { argb: 'FF6D9EEB' } } }
+}
+
+function tableHead(ws: ExcelJS.Worksheet, r: number, labels: string[]) {
+  labels.forEach((label, i) => {
+    const c = ws.getCell(r, i + 1)
+    c.value = label
+    c.font = { name: FONT, bold: true }
+    c.fill = fill('CFE2F3')
+    c.alignment = { vertical: 'top', wrapText: true }
+    c.border = { top: thin, left: thin, bottom: thin, right: thin }
+  })
+}
+
+function tableRow(ws: ExcelJS.Worksheet, r: number, values: (ExcelJS.CellValue)[]) {
+  values.forEach((v, i) => {
+    const c = ws.getCell(r, i + 1)
+    c.value = v
+    c.font = typeof v === 'object' && v && 'hyperlink' in v ? linkFont : { name: FONT }
+    c.alignment = { vertical: 'top', wrapText: true }
+    c.border = { top: thin, left: thin, bottom: thin, right: thin }
+  })
+}
+
+function statusCell(ws: ExcelJS.Worksheet, r: number, col: number, status: Status) {
+  if (!status) return
+  const c = ws.getCell(r, col)
+  c.fill = fill(STATUS_COLORS[status].fill)
+  c.font = { name: FONT, bold: true, color: { argb: `FF${STATUS_COLORS[status].text}` } }
+}
+
+function writeSummary(ws: ExcelJS.Worksheet, doc: QaDoc, rows: { caseId: string; row: number }[], report: ReportInfo) {
+  ws.columns = [26, 16, 30, 16, 40, 40, 40].map((width) => ({ width }))
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } }
+  ws.getRow(1).height = 32
+  const rowOf = new Map<string, number>()
+  for (const x of rows) if (!rowOf.has(x.caseId)) rowOf.set(x.caseId, x.row)
+  const p = progress(doc)
+  const pct = (n: number) => (p.total ? n / p.total : 0)
+
+  ws.mergeCells(1, 1, 1, 7)
+  const t = ws.getCell(1, 1)
+  t.value = 'QA test report'
+  t.font = { name: FONT, size: 20, bold: true, color: { argb: 'FF1F3864' } }
+  ws.mergeCells(2, 1, 2, 7)
+  ws.getCell(2, 1).value = sheetFileName(doc)
+  ws.getCell(2, 1).font = { name: FONT, size: 11, color: { argb: 'FF5F6368' } }
+
+  let r = 4
+  heading(ws, r++, 'Details')
+  const details: [string, string][] = [
+    ['Client', doc.client],
+    ['Interface', doc.interfaceName],
+    ['Flow', doc.flow],
+    ['Ticket No', doc.ticketNo],
+    ['Test date', doc.date],
+    ['Sheet last updated', dateTime(doc.updatedAt)],
+    ['Report downloaded', `${dateTime(report.at ?? new Date())} by ${report.by}`],
+  ]
+  for (const [label, value] of details) {
+    ws.getCell(r, 1).value = label
+    ws.getCell(r, 1).font = { name: FONT, bold: true }
+    ws.mergeCells(r, 2, r, 7)
+    ws.getCell(r, 2).value = value || '—'
+    ws.getCell(r, 2).font = { name: FONT }
+    r++
+  }
+
+  r++
+  heading(ws, r++, 'Results')
+  tableHead(ws, r++, ['Result', 'Test cases', 'Share'])
+  const results: [string, number, Status][] = [['Passed', p.passed, 'Passed'], ['Partially passed', p.partial, 'Partially passed'], ['Failed', p.failed, 'Failed'], ['Not tested yet', p.open, '']]
+  for (const [label, n, status] of results) {
+    tableRow(ws, r, [label, n, pct(n)])
+    ws.getCell(r, 3).numFmt = '0%'
+    statusCell(ws, r, 1, status)
+    r++
+  }
+  tableRow(ws, r, ['Total', p.total, p.total ? 1 : 0])
+  ws.getCell(r, 3).numFmt = '0%'
+  for (let c = 1; c <= 3; c++) ws.getCell(r, c).font = { name: FONT, bold: true }
+  r += 2
+
+  heading(ws, r++, 'By step')
+  tableHead(ws, r++, ['Step', 'Test cases', 'Passed', 'Partially passed', 'Failed', 'Not tested yet'])
+  doc.steps.forEach((s, i) => {
+    if (!s.cases.length) return
+    const n = (st: Status) => s.cases.filter((c) => c.status === st).length
+    tableRow(ws, r, [link(`${i + 1}. ${s.title}`, rowOf.get(s.cases[0]!.id)), s.cases.length, n('Passed'), n('Partially passed'), n('Failed'), n('')])
+    r++
+  })
+  r++
+
+  const attention = doc.steps.flatMap((s) => s.cases.filter((c) => c.status === 'Failed' || c.status === 'Partially passed').map((c) => ({ s, c })))
+  heading(ws, r++, `Failed and partially passed (${attention.length})`)
+  if (!attention.length) {
+    ws.getCell(r, 1).value = p.open ? 'None so far.' : 'None: every test case passed.'
+    ws.getCell(r++, 1).font = { name: FONT, italic: true }
+  } else {
+    tableHead(ws, r++, ['Test case', 'Status', 'Step', 'Input', 'Expected output', 'Actual output', 'Remarks'])
+    for (const { s, c } of attention) {
+      tableRow(ws, r, [link(c.tcId || '(no ID)', rowOf.get(c.id)), STATUS_LABEL[c.status], s.title, maskSecrets(c.input), maskSecrets(c.expected), maskSecrets(c.actual), maskSecrets(c.remarks)])
+      statusCell(ws, r, 2, c.status)
+      r++
+    }
+  }
+  r++
+
+  const open = report.comments.filter((c) => !c.resolved).length
+  heading(ws, r++, 'Review comments')
+  ws.getCell(r, 1).value = report.comments.length
+    ? `${report.comments.length} comment${report.comments.length === 1 ? '' : 's'}: ${open} open, ${report.comments.length - open} resolved (see the Comments tab)`
+    : 'No comments.'
+  ws.getCell(r, 1).font = { name: FONT }
+  r += 2
+
+  ws.mergeCells(r, 1, r, 7)
+  ws.getCell(r, 1).value = 'Test case details are on Sheet1; screenshots are on the tabs after it. Passwords, tokens and connection details are hidden.'
+  ws.getCell(r, 1).font = { name: FONT, italic: true, color: { argb: 'FF5F6368' } }
+}
+
+function writeComments(ws: ExcelJS.Worksheet, comments: Comment[], rowOf: Map<string, number>) {
+  ws.columns = [18, 60, 22, 20, 26, 70].map((width) => ({ width }))
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+  tableHead(ws, 1, ['Test case', 'Comment', 'By', 'When', 'Status', 'Replies'])
+  const sorted = [...comments].sort((a, b) => a.at.localeCompare(b.at))
+  sorted.forEach((c, i) => {
+    const r = i + 2
+    const replies = c.replies.map((x) => `${x.byName} (${dateTime(x.at)}): ${x.text}`).join('\n\n')
+    tableRow(ws, r, [
+      c.caseId ? link(c.tcId || '(no ID)', rowOf.get(c.caseId)) : 'Whole sheet',
+      c.text,
+      c.byName,
+      dateTime(c.at),
+      c.resolved ? `Resolved by ${c.resolved.byName}, ${dateTime(c.resolved.at)}` : 'Open',
+      replies || '—',
+    ])
+    if (!c.resolved) ws.getCell(r, 5).font = { name: FONT, bold: true, color: { argb: 'FFA50E0E' } }
+  })
+  if (!sorted.length) ws.getCell(2, 1).value = 'No comments on this sheet.'
 }

@@ -91,8 +91,6 @@ export async function signIn(): Promise<string> {
   })
 }
 
-export function signOut() { token = null }
-
 /**
  * Uploads the workbook as a Google Sheet (creates it, or replaces the content of `fileId`), then sets the
  * links between its tabs. `warning`: the sheet is there but the links could not be set.

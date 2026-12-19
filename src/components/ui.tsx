@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type TextareaHTMLAttributes } from 'react'
-import { useOwnerNames } from '../lib/auth.ts'
-import { X } from 'lucide-react'
+import { signOut, useMe, useOwnerNames } from '../lib/auth.ts'
+import { Avatar } from './Avatar.tsx'
+import { Check, Loader2, LogOut, UserRound, X } from 'lucide-react'
 import type { Status } from '../lib/types.ts'
 
 const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
@@ -95,8 +96,9 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: Reac
     return () => window.removeEventListener('keydown', k)
   }, [onClose])
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal className={cx('flex max-h-[92vh] w-full flex-col rounded-3xl bg-surface shadow-2xl', wide ? 'max-w-[1400px]' : 'max-w-xl')}>
+    // A click outside does not close it: work in a dialog (a lookup, typed details) is easily lost that way.
+    <div className="qa-backdrop fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+      <div role="dialog" aria-modal className={cx('qa-dialog flex max-h-[92vh] w-full flex-col rounded-3xl bg-surface shadow-2xl', wide ? 'max-w-[1400px]' : 'max-w-xl')}>
         <div className="flex items-center gap-3 px-6 pt-5 pb-3">
           <h2 className="flex-1 text-[22px] text-ink">{title}</h2>
           <IconButton label="Close" onClick={onClose}><X size={20} /></IconButton>
@@ -108,13 +110,45 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: Reac
   )
 }
 
+/** What a confirmation asks; `run` may be async (the dialog shows it working and any error it throws). */
+export interface Confirm {
+  title: ReactNode; body?: ReactNode; confirm: string; busyLabel?: string; run: () => void | Promise<void>
+  /** Red confirm button (default) for removing things; false for a change that keeps everything. */
+  danger?: boolean
+}
+
+/** "Are you sure?" before something that cannot be undone. */
+export function ConfirmDialog({ ask, onClose }: { ask: Confirm; onClose: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const go = async () => {
+    setBusy(true); setErr('')
+    try { await ask.run(); onClose() } catch (e) { setErr((e as Error).message); setBusy(false) }
+  }
+  return (
+    <Dialog
+      title={ask.title}
+      onClose={() => { if (!busy) onClose() }}
+      footer={<>
+        {err && <span className="mr-auto text-sm text-fail">{err}</span>}
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="primary" className={ask.danger === false ? undefined : 'bg-fail hover:bg-[#a50e0e]'} disabled={busy} onClick={() => void go()} icon={busy ? <Loader2 size={16} className="animate-spin" /> : undefined} autoFocus>
+          {busy ? ask.busyLabel ?? `${ask.confirm}…` : ask.confirm}
+        </Button>
+      </>}
+    >
+      {ask.body && <div className="text-sm text-muted">{ask.body}</div>}
+    </Dialog>
+  )
+}
+
 export function Toast({ children, onClose }: { children: ReactNode; onClose: () => void }) {
   useEffect(() => {
     const t = setTimeout(onClose, 6000)
     return () => clearTimeout(t)
   }, [onClose, children])
   return (
-    <div className="fixed bottom-6 left-6 z-[60] flex max-w-md items-center gap-4 rounded-lg bg-[#303030] px-5 py-3.5 text-sm text-white shadow-xl">
+    <div key={String(children)} className="qa-toast fixed bottom-6 left-6 z-[60] flex max-w-md items-center gap-4 rounded-lg bg-[#303030] px-5 py-3.5 text-sm text-white shadow-xl" role="status">
       <div className="flex-1">{children}</div>
       <button onClick={onClose} aria-label="Dismiss" className="text-white/80 hover:text-white"><X size={18} /></button>
     </div>
@@ -126,6 +160,60 @@ export function Toast({ children, onClose }: { children: ReactNode; onClose: () 
 export function Skeleton({ className, style }: { className?: string; style?: CSSProperties }) {
   return <div aria-hidden className={cx('animate-pulse rounded-md bg-[#e8eaed]', className)} style={style} />
 }
+
+export interface WaitStage { label: string; detail?: string }
+/** What is said while a stage has been running for that many seconds. */
+export type WaitHint = [seconds: number, text: string]
+export interface Wait { title: string; stages: WaitStage[]; /** index of the running stage */ at: number; hints?: WaitHint[] }
+
+/**
+ * A wait that says what is happening: the stages of the work (done, running, still to come), how
+ * long the running one has taken, and what that means when it gets long. `children` is a preview
+ * of what will appear.
+ */
+export function WaitPanel({ wait, children, compact }: { wait: Wait; children?: ReactNode; compact?: boolean }) {
+  const [secs, setSecs] = useState(0)
+  useEffect(() => {
+    setSecs(0)
+    const t0 = Date.now()
+    const id = setInterval(() => setSecs(Math.floor((Date.now() - t0) / 1000)), 500)
+    return () => clearInterval(id)
+  }, [wait.at, wait.title])
+  const hint = [...(wait.hints ?? [])].reverse().find(([s]) => secs >= s)?.[1]
+  return (
+    <div role="status" aria-live="polite" aria-label={wait.title} className={cx('rounded-2xl border border-line bg-white', compact ? 'p-3' : 'p-4')}>
+      <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+        <Loader2 size={16} className="animate-spin text-primary" />
+        <span className="flex-1">{wait.title}</span>
+        {secs >= 2 && <span className="text-xs font-normal tabular-nums text-faint">{secs} s</span>}
+      </div>
+      <ol className="space-y-1.5">
+        {wait.stages.map((st, i) => {
+          const state = i < wait.at ? 'done' : i === wait.at ? 'now' : 'todo'
+          return (
+            <li key={i} className="flex items-start gap-2 text-sm" data-stage={state}>
+              <span className={cx('mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full', state === 'done' ? 'bg-pass text-white' : state === 'now' ? 'border-2 border-primary' : 'border border-line')}>
+                {state === 'done' && <Check size={11} strokeWidth={3} />}
+                {state === 'now' && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
+              </span>
+              <span className={cx(state === 'todo' && 'text-faint', state === 'done' && 'text-muted')}>
+                {st.label}
+                {st.detail && state === 'now' && <span className="block text-xs text-muted">{st.detail}</span>}
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+      {hint && <p className="mt-2 rounded-lg bg-canvas px-2.5 py-1.5 text-xs text-muted">{hint}</p>}
+      {children && <div className="mt-3">{children}</div>}
+    </div>
+  )
+}
+/** Lets the browser paint before going on; a hidden tab paints nothing, so it never waits more than 100 ms. */
+export const nextFrame = () => new Promise<void>((r) => {
+  const t = setTimeout(r, 100)
+  requestAnimationFrame(() => setTimeout(() => { clearTimeout(t); r() }, 0))
+})
 
 /** Rows of the sheet list while it loads. */
 export function SkeletonRows({ rows = 6 }: { rows?: number }) {
@@ -254,5 +342,76 @@ export function SortTh({ label, k, sort, onSort, firstDir, className, align }: {
         <span className={cx('text-[11px] leading-none', on ? 'opacity-100' : 'opacity-0 group-hover/sort:opacity-50')}>{on && sort!.dir === 'desc' ? '▼' : '▲'}</span>
       </button>
     </th>
+  )
+}
+
+const ROLE_LABEL = { admin: 'Admin', member: 'Member', reviewer: 'Client reviewer' } as const
+/** The signed-in person, top right: a round badge that opens their name, email, role and Sign out. */
+export function ProfileMenu() {
+  const me = useMe()
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const outside = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false) }
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('mousedown', outside)
+    window.addEventListener('keydown', esc)
+    return () => { window.removeEventListener('mousedown', outside); window.removeEventListener('keydown', esc) }
+  }, [open])
+  if (!me) return null
+  const badge = (size: string) => <Avatar who={me} size={size} />
+  return (
+    <div ref={box} className="relative">
+      <button onClick={() => setOpen(!open)} aria-label={`Account: ${me.name}`} aria-expanded={open} title={`${me.name}\n${me.email}`}
+        className={cx('rounded-full p-1 hover:bg-hover', open && 'bg-hover')}>
+        {badge('h-9 w-9')}
+      </button>
+      {open && (
+        <div role="dialog" aria-label="Account" className="qa-menu absolute top-full right-0 z-40 mt-2 w-72 rounded-3xl bg-white p-4 text-center shadow-[0_2px_6px_2px_rgba(0,0,0,.15),0_1px_2px_rgba(0,0,0,.3)]">
+          <div className="mx-auto w-fit">{badge('h-20 w-20')}</div>
+          <div className="mt-2 truncate text-base">{me.name}</div>
+          <div className="truncate text-sm text-muted">{me.email}</div>
+          <span className="mt-2 inline-block rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-xs text-[#1967d2]">{ROLE_LABEL[me.role]}</span>
+          <a href="#/profile" onClick={() => setOpen(false)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-primary py-2 text-sm font-medium text-white hover:bg-[#0842a0]">
+            <UserRound size={16} /> Your profile
+          </a>
+          <button onClick={() => void signOut()} className="mt-2 flex w-full items-center justify-center gap-2 rounded-full border border-line py-2 text-sm font-medium hover:bg-hover">
+            <LogOut size={16} /> Sign out
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A section that opens and closes smoothly (its height glides, nothing below it jumps). Its content is
+ * only rendered while open or closing, so closed sections cost nothing.
+ */
+export function Collapse({ open, children, className }: { open: boolean; children: ReactNode; className?: string }) {
+  const [render, setRender] = useState(open)
+  const [shown, setShown] = useState(open)
+  const [settled, setSettled] = useState(open)
+  useEffect(() => {
+    if (open) {
+      setRender(true)
+      // Drawn closed first, then opened on the next frames, so the change animates.
+      let b = 0
+      const a = requestAnimationFrame(() => { b = requestAnimationFrame(() => setShown(true)) })
+      const done = setTimeout(() => setSettled(true), 360) // in case the browser skips the transition
+      return () => { cancelAnimationFrame(a); cancelAnimationFrame(b); clearTimeout(done) }
+    }
+    setSettled(false)
+    setShown(false)
+    const t = setTimeout(() => setRender(false), 280)
+    return () => clearTimeout(t)
+  }, [open])
+  if (!render) return null
+  return (
+    <div className={cx('qa-collapse', className)} data-open={shown} data-settled={settled && shown}
+      onTransitionEnd={(e) => { if (e.target === e.currentTarget && e.propertyName === 'grid-template-rows') setSettled(shown) }}>
+      <div>{children}</div>
+    </div>
   )
 }

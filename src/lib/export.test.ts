@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { expect, it } from 'vitest'
 import { detectInterface } from './detect.ts'
-import { buildWorkbook, colAWidth, sheetLinks } from './exportXlsx.ts'
+import { buildReport, buildWorkbook, colAWidth, reportFileName, sheetLinks } from './exportXlsx.ts'
 import { setTabLinks } from './drive.ts'
 import { stepFromPreset } from './library.ts'
 import { buildSheet } from './sheetModel.ts'
@@ -15,18 +15,18 @@ import type { QaDoc } from './types.ts'
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 function sampleDoc(): QaDoc {
-  const d = detectInterface('Calls_Report_19833_To_UltraTech_DataLake_File_Dev')
+  const d = detectInterface('Calls_Report_10833_To_StoneCrest_DataLake_File_Dev')
   const steps = d.presets.map((p) => stepFromPreset(p))
   const token = steps[0]!
   token.cases[0]!.actual = '{"Result":"true","Token":"realtoken123","user_id":"1371556"}'
   token.cases[0]!.status = 'Passed'
   token.cases[1]!.status = 'Failed'
   const file = steps.find((s) => s.presetId === 'file-write')!
-  file.apiUsed = 'sftp_bizom-datalake|Secret99|103.68.199.39|22|/NONPROD/staging/Calls|New|Processed|InProcess'
+  file.apiUsed = 'sftp_bigdata-user|Secret99|203.0.113.10|22|/NONPROD/staging/Calls|New|Processed|InProcess'
   file.cases[0]!.evidence = ['ev1']
   file.cases[0]!.status = 'Passed'
   return {
-    id: 'x', ticketNo: '86326', client: 'UTCL_Ultra Tech', interfaceName: 'Calls_Report_19833_To_UltraTech_DataLake_File_Dev', flow: d.flow, date: '10-12-2026',
+    id: 'x', ticketNo: '86326', client: 'STCR_Stone Crest', interfaceName: 'Calls_Report_10833_To_StoneCrest_DataLake_File_Dev', flow: d.flow, date: '10-12-2026',
     ticketNotes: '', steps, evidence: [{ id: 'ev1', name: 'sftp.png', dataUrl: PNG, width: 1, height: 1 }], createdAt: '', updatedAt: '',
   }
 }
@@ -34,15 +34,15 @@ function sampleDoc(): QaDoc {
 it('builds the sheet model like the existing QA sheets', () => {
   const m = buildSheet(sampleDoc())
   expect(m.header[2]).toEqual(['Flow', 'API to File'])
-  // token(2) + report(3) + s3(2) + file(8) + job(1)
-  expect(m.rows).toHaveLength(16)
+  // token(2) + report(3) + s3(2) + file(7) + job(1)
+  expect(m.rows).toHaveLength(15)
   expect(m.rows[0]!.stepLabel).toBe('1\n\nToken')
   expect(m.rows[0]!.stepSpan).toBe(2)
-  expect(m.rows[15]!.stepLabel).toBe('Job') // checks have no number
+  expect(m.rows[14]!.stepLabel).toBe('Job') // checks have no number
   expect(m.rows[0]!.actual).toContain('"Token":"********"')
   expect(m.evidence).toHaveLength(1)
   expect(m.evidence[0]!.name).toBe('Sheet2')
-  const fileRow = m.rows.find((r) => r.apiUsed?.includes('103.68'))!
+  const fileRow = m.rows.find((r) => r.apiUsed?.includes('203.0.113'))!
   expect(fileRow.apiUsed).not.toContain('Secret99')
 })
 
@@ -80,14 +80,14 @@ it('writes an .xlsx with merges, dropdowns, masking and an evidence sheet', asyn
 it('reads an exported sheet back: same steps, cases, results and screenshots', async () => {
   const doc = sampleDoc()
   const blob = await buildWorkbook(doc)
-  const back = await importQaWorkbook(await blob.arrayBuffer(), 'STCD_Calls_Report_19833_To_UltraTech_DataLake_File_Dev_10-12-2026.xlsx')
-  expect(back).toMatchObject({ ticketNo: '86326', client: 'UTCL_Ultra Tech', interfaceName: doc.interfaceName, flow: 'API to File' })
+  const back = await importQaWorkbook(await blob.arrayBuffer(), 'STCD_Calls_Report_10833_To_StoneCrest_DataLake_File_Dev_10-12-2026.xlsx')
+  expect(back).toMatchObject({ ticketNo: '86326', client: 'STCR_Stone Crest', interfaceName: doc.interfaceName, flow: 'API to File' })
   expect(back.steps.map((s) => s.presetId)).toEqual(doc.steps.filter((s) => s.cases.length).map((s) => s.presetId))
   expect(back.steps.map((s) => s.title)).toEqual(doc.steps.filter((s) => s.cases.length).map((s) => s.title))
   expect(back.steps.flatMap((s) => s.cases.map((c) => [c.tcId, c.input, c.expected, c.status, c.testType])))
     .toEqual(doc.steps.flatMap((s) => s.cases.map((c) => [c.tcId, c.input, c.expected, c.status, c.testType])))
   const file = back.steps.find((s) => s.presetId === 'file-write')!
-  expect(file.apiUsed).toContain('Username: sftp_bizom-datalake')
+  expect(file.apiUsed).toContain('Username: sftp_bigdata-user')
   expect(file.apiUsed).not.toContain('Secret99')
   // the "Sheet2" link turns back into the screenshot on that case
   expect(file.cases[0]!.actual).toBe('')
@@ -276,4 +276,36 @@ it('uploads a sheet whose mapping and job rows are inside the last step as separ
     ['mapping', ['TC_MAP_001']],
     ['job', ['TC_JOB_001']],
   ])
+})
+
+it('builds the reviewer report: summary first, the shared sheet, then comments', async () => {
+  const doc = { ...sampleDoc(), client: 'Demo Client', interfaceName: 'Orders_Demo_To_Bizom_File_Dev', evidence: [...sampleDoc().evidence, { id: 'ev2', name: 'not-loaded.png', dataUrl: '', file: 'x.png', width: 1, height: 1 }] }
+  doc.steps[0]!.cases[1]!.remarks = 'Sent {"password":"abc123secret"} and was refused'
+  doc.steps[1]!.cases[0]!.evidence = ['ev2'] // a screenshot that never loaded: left out, not an error
+  const tc = doc.steps[0]!.cases[1]!
+  const comments = [
+    { id: 'c1', sheetId: 'x', sheetName: '', client: '', caseId: tc.id, tcId: tc.tcId, text: 'Why did this fail?', by: 'r@x.test', byName: 'Rita', reviewer: true, at: '2026-12-01T10:00:00Z', replies: [{ id: 'r1', by: 't@x.test', byName: 'Tom', reviewer: false, at: '2026-12-01T11:00:00Z', text: 'Fixed in the next run' }], resolved: null },
+    { id: 'c2', sheetId: 'x', sheetName: '', client: '', caseId: '', tcId: '', text: 'Looks good overall', by: 'r@x.test', byName: 'Rita', reviewer: true, at: '2026-12-02T10:00:00Z', replies: [], resolved: { by: 't@x.test', byName: 'Tom', at: '2026-12-03T10:00:00Z' } },
+  ]
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(await (await buildReport(doc, { comments, by: 'Rita' })).arrayBuffer())
+  const names = wb.worksheets.map((w) => w.name)
+  expect(names[0]).toBe('Summary')
+  expect(names[1]).toBe('Sheet1')
+  expect(names.at(-1)).toBe('Comments')
+
+  const text = (ws: ExcelJS.Worksheet) => { const out: string[] = []; ws.eachRow((r) => r.eachCell((c) => out.push(String(typeof c.value === 'object' && c.value && 'text' in c.value ? c.value.text : c.value)))); return out.join(' | ') }
+  const sum = text(wb.getWorksheet('Summary')!)
+  expect(sum).toContain('Demo Client')
+  expect(sum).toContain('by Rita')
+  expect(sum).toContain(`Failed and partially passed (1)`)
+  expect(sum).toContain(tc.tcId)
+  expect(sum).toContain('2 comments: 1 open, 1 resolved')
+  expect(sum).not.toContain('abc123secret')
+  const com = text(wb.getWorksheet('Comments')!)
+  expect(com).toContain('Why did this fail?')
+  expect(com).toContain('Tom (')
+  expect(com).toContain('Whole sheet')
+  expect(com).toContain('Resolved by Tom')
+  expect(reportFileName(doc)).toBe('STCD_Orders_Demo_To_Bizom_File_Dev_10-12-2026_Report.xlsx')
 })

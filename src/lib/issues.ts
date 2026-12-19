@@ -4,15 +4,15 @@ import type { QaDoc } from './types.ts'
 import { dupKey } from './dupes.ts'
 
 /**
- * Things in the tool that need a person to decide: the same client under two names (JK Cement /
- * JK Cements), sheets under a client that is not in the client list, sheets whose interface is mapped
+ * Things in the tool that need a person to decide: the same client under two names (QK Tile /
+ * QK Tiles), sheets under a client that is not in the client list, sheets whose interface is mapped
  * to another client, sheets without a client, and test case IDs used twice in a sheet.
  * Duplicate sheets are found separately (dupes.ts), because telling copies apart may need the screenshots.
  */
 
 const NOISE = new Set(['ltd', 'limited', 'pvt', 'private', 'inc', 'llp', 'the', 'co', 'company', 'corp', 'corporation'])
 
-/** A client name reduced to what tells it apart: "JK Cements Ltd." and "jk_cement" → "jkcement". */
+/** A client name reduced to what tells it apart: "QK Tiles Ltd." and "qk_tile" → "qktile". */
 export function clientKey(name: string): string {
   return name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !NOISE.has(w))
     .map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)).join('')
@@ -31,7 +31,7 @@ function distance(a: string, b: string): number {
 /** Same client written differently (case, spaces, Ltd, a plural s). */
 export const sameClient = (a: string, b: string) => !!clientKey(a) && clientKey(a) === clientKey(b)
 
-/** Probably the same client: one small typo, or one name inside the other ("UTCL_UltraTech" / "UltraTech"). */
+/** Probably the same client: one small typo, or one name inside the other ("STCR_StoneCrest" / "StoneCrest"). */
 export function similarClient(a: string, b: string): boolean {
   const x = clientKey(a), y = clientKey(b)
   if (!x || !y) return false
@@ -81,15 +81,80 @@ export type Issue =
   | { kind: 'no-client'; key: string; docs: QaDoc[] }
   | { kind: 'repeated-ids'; key: string; doc: QaDoc; ids: string[] }
 
-/** Clients of the list named in an interface name ("PrimaryPriceMaster_Navbharat_API…" → Navbharat). */
+/** Clients of the list named in an interface name ("PrimaryPriceMaster_Sunvale_API…" → Sunvale). */
 export function clientsNamedIn(interfaceName: string, clients: Client[]): string[] {
   const words = interfaceName.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
   const runs = new Set<string>()
   for (let i = 0; i < words.length; i++) for (let n = 1; n <= 3 && i + n <= words.length; n++) runs.add(clientKey(words.slice(i, i + n).join(' ')))
-  return clients.filter((c) => { const k = clientKey(c.name); return k.length >= 4 && k !== 'bizom' && runs.has(k) }).map((c) => c.name)
+  return clients.filter((c) => { const k = clientKey(c.name); return k.length >= 4 && !GENERIC.has(k) && runs.has(k) }).map((c) => c.name)
 }
 
-/** The interface name mentions this client: its whole name, or its first word ("Basco" for Basco Paints). */
+/**
+ * Words of interface names that are never a client, even when a client happens to be called that
+ * (a client may be called "API Hub"; "API" in every interface name must not point to it).
+ */
+const GENERIC = new Set(('api bizom file report sftp ftp csv db database table dev prod qa uat staging test sit to from get post put master data datalake '
+  + 'order status primary secondary price stock inventory inventorie invoice customer product sale scheme outlet retailer distributor attendance call '
+  + 'statement pipeline sync detail list update create delete vtwo vone new old json xml sap zoho').split(' '))
+const tokens = (name: string) => name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+const meaningful = (w: string) => w.length >= 3 && !/^\d+$/.test(w) && !GENERIC.has(clientKey(w))
+/** Short forms of a client name: "QK Tiles" → qkt, qt; "Velo Cycle" → vc (only 3+ letters count). */
+function shortForms(name: string): string[] {
+  const w = tokens(name).filter((x) => !NOISE.has(x))
+  if (w.length < 2) return []
+  return [w.map((x) => x[0]).join(''), w[0] + w.slice(1).map((x) => x[0]).join('')].filter((x) => x.length >= 3)
+}
+
+export interface ClientGuess {
+  /** Best guess ('' = none). */
+  name: string
+  /** list: the client list maps this interface; sheet: an earlier sheet of it; name: named in the interface name. */
+  why: '' | 'list' | 'sheet' | 'name'
+  /** Other clients the name could also mean. */
+  others: string[]
+}
+
+/**
+ * The client of an interface, from its name: the client list's interface mapping first, then the client
+ * of an earlier sheet of the same interface, then a client named in it ("…_Sunvale_API…" → Sunvale;
+ * a client's first word also counts, "Pelco" for Pelco Paints). Stopped clients come last.
+ */
+export function clientFromName(interfaceName: string, clients: Client[], docs: Pick<QaDoc, 'interfaceName' | 'client'>[] = []): ClientGuess {
+  const iface = interfaceName.trim()
+  if (!iface) return { name: '', why: '', others: [] }
+  const mapped = clients.filter((c) => c.interfaces.some((i) => i.trim().toLowerCase() === iface.toLowerCase()))
+  if (mapped.length === 1) return { name: mapped[0]!.name, why: 'list', others: [] }
+  const key = dupKey({ interfaceName: iface })
+  const before = new Map<string, number>()
+  for (const d of docs) if (d.client.trim() && dupKey(d) === key) before.set(d.client.trim(), (before.get(d.client.trim()) ?? 0) + 1)
+  if (before.size) {
+    const [name] = [...before].sort((a, b) => b[1] - a[1])[0]!
+    return { name: clients.find((c) => sameClient(c.name, name))?.name ?? name, why: 'sheet', others: [...before.keys()].filter((n) => n !== name) }
+  }
+  const stopped = (n: string) => clients.find((c) => c.name === n)?.status === 'Stopped'
+  // Ranked: 0 named in it, 0.5 its first word, 1 a word earlier sheets used only for this client, 2 a short form (QKT),
+  // 3 a word earlier sheets used for a few clients (offered, never picked on its own).
+  const rank = new Map<string, number>()
+  const put = (n: string, r: number) => { if (!rank.has(n) || rank.get(n)! > r) rank.set(n, r) }
+  for (const n of clientsNamedIn(iface, clients)) put(n, 0)
+  for (const c of clients) if (!GENERIC.has(clientKey(c.name)) && !GENERIC.has(clientKey(c.name.split(/[^A-Za-z0-9]+/)[0] ?? '')) && mentions(iface, c.name)) put(c.name, 0.5)
+  const words = tokens(iface).filter(meaningful)
+  const learned = new Map<string, Set<string>>()
+  for (const d of docs) {
+    const owner = d.client.trim()
+    if (!owner) continue
+    const listed = clients.find((c) => sameClient(c.name, owner))?.name ?? owner
+    for (const w of tokens(d.interfaceName).filter(meaningful)) learned.set(w, (learned.get(w) ?? new Set()).add(listed))
+  }
+  for (const w of words) { const who = [...(learned.get(w) ?? [])]; if (who.length === 1) put(who[0]!, 1); else if (who.length <= 3) for (const n of who) put(n, 3) }
+  for (const c of clients) if (shortForms(c.name).some((f) => words.includes(f))) put(c.name, 2)
+  if (!rank.size) return { name: '', why: '', others: [] }
+  const order = [...rank].sort((a, b) => a[1] - b[1] || Number(stopped(a[0])) - Number(stopped(b[0])) || clientKey(b[0]).length - clientKey(a[0]).length).map(([n]) => n)
+  if (rank.get(order[0]!)! >= 3) return { name: '', why: '', others: order }
+  return { name: order[0]!, why: 'name', others: order.slice(1) }
+}
+
+/** The interface name mentions this client: its whole name, or its first word ("Pelco" for Pelco Paints). */
 function mentions(interfaceName: string, client: string): boolean {
   const words = interfaceName.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
   const key = clientKey(client)
@@ -147,8 +212,8 @@ export function findIssues(docs: QaDoc[], clients: Client[], ignored: Set<string
   const groupOf = all.map((_, i) => i)
   const root = (i: number): number => (groupOf[i] === i ? i : (groupOf[i] = root(groupOf[i]!)))
   for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-    // Two entries of the client list are separate on purpose (GCPL GT / GCPL MT) unless only the spelling differs.
-    // A sheet spelling that matches a listed client exactly ("Livpure SF" → LIVPURE_SF) is not tied to look-alikes.
+    // Two entries of the client list are separate on purpose (ZQPL GT / ZQPL MT) unless only the spelling differs.
+    // A sheet spelling that matches a listed client exactly ("Aquavix SF" → AQUAVIX_SF) is not tied to look-alikes.
     const a = all[i]!, b = all[j]!
     const strict = (a.listed && b.listed) || exact.has(a.name) || exact.has(b.name)
     if (strict ? sameClient(a.name, b.name) : similarClient(a.name, b.name)) groupOf[root(j)] = root(i)

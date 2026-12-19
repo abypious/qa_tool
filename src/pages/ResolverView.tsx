@@ -1,4 +1,6 @@
+import { Pager, usePaged } from '../components/Pager.tsx'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Building2, CheckCircle2, Copy, ExternalLink, Hash, Link2, MessageSquare, RefreshCw, ShieldAlert, UserX } from 'lucide-react'
 import { CommentThread } from '../components/CommentThread.tsx'
 import { listComments, type Comment } from '../lib/comments.ts'
@@ -65,7 +67,7 @@ export function ResolverView({ onChanged, onPairs, onOpenComments }: { onChanged
     setError(undefined)
     try {
       await fn()
-      const [d, l] = await Promise.all([listDocsFresh(), loadClients()])
+      const [d, l] = await Promise.all([listDocsFresh(), loadClients({ fresh: true })])
       setDocs(d)
       setList(l)
       setToast(done)
@@ -94,8 +96,10 @@ export function ResolverView({ onChanged, onPairs, onOpenComments }: { onChanged
 
   const count = issues.length + pairs.length
   const loading = !docs || !list
+  const [footer, setFooter] = useState<HTMLElement | null>(null)
 
   return (
+    <div className="flex min-h-0 flex-1 flex-col">
     <div className="min-h-0 flex-1 overflow-auto px-8 py-6">
       <div className="flex items-end gap-4">
         <div>
@@ -112,7 +116,7 @@ export function ResolverView({ onChanged, onPairs, onOpenComments }: { onChanged
       </div>
       {error && <p className="mt-4 rounded-lg bg-fail-soft p-3 text-sm text-fail">{error}</p>}
 
-      {tab === 'comments' ? <CommentsTab comments={comments} onChange={(c) => { setComments((l) => (l ?? []).map((x) => (x.id === c.id ? c : x))); onChanged?.() }} /> : loading ? <div className="mt-6"><SkeletonRows rows={4} /></div> : !count ? (
+      {tab === 'comments' ? <CommentsTab comments={comments} footer={footer} onChange={(c) => { setComments((l) => (l ?? []).map((x) => (x.id === c.id ? c : x))); onChanged?.() }} /> : loading ? <div className="mt-6"><SkeletonRows rows={4} /></div> : !count ? (
         <div className="mx-auto mt-20 max-w-md text-center">
           <CheckCircle2 size={52} className="mx-auto text-pass" strokeWidth={1.3} />
           <h2 className="mt-4 text-lg">Nothing to resolve</h2>
@@ -254,6 +258,9 @@ export function ResolverView({ onChanged, onPairs, onOpenComments }: { onChanged
       )}
       {toast && <Toast onClose={() => setToast(null)}>{toast}</Toast>}
     </div>
+    {/* The comments' pager is drawn here, fixed below the scrolling page. */}
+    <div ref={setFooter} className="shrink-0 rounded-b-3xl" />
+    </div>
   )
 }
 
@@ -267,13 +274,15 @@ function TabButton({ active, onClick, icon, count, children }: { active: boolean
 }
 
 /** Comments from client reviewers (and the team), by sheet: answer them, and resolve them once the sheet is fixed. */
-function CommentsTab({ comments, onChange }: { comments: Comment[] | null; onChange: (c: Comment) => void }) {
+function CommentsTab({ comments, footer, onChange }: { comments: Comment[] | null; footer: HTMLElement | null; onChange: (c: Comment) => void }) {
   const [show, setShow] = useState<'open' | 'resolved' | 'all'>('open')
-  if (!comments) return <div className="mt-6"><SkeletonRows rows={3} /></div>
-  const shown = comments.filter((c) => show === 'all' || (show === 'open') === !c.resolved)
+  const shown = (comments ?? []).filter((c) => show === 'all' || (show === 'open') === !c.resolved)
   const sheets = [...new Map(shown.map((c) => [c.sheetId, c])).values()]
     .map((first) => ({ first, items: shown.filter((c) => c.sheetId === first.sheetId).sort((a, b) => b.at.localeCompare(a.at)) }))
     .sort((a, b) => b.items[0]!.at.localeCompare(a.items[0]!.at))
+  // Ten sheets' comments a page.
+  const paged = usePaged('comments', sheets, show, { sizes: [10, 25], initialSize: 10 })
+  if (!comments) return <div className="mt-6"><SkeletonRows rows={3} /></div>
   return (
     <div className="mt-4">
       <div className="flex gap-1.5">
@@ -289,8 +298,9 @@ function CommentsTab({ comments, onChange }: { comments: Comment[] | null; onCha
           <p className="mt-3 text-muted">{show === 'open' ? 'No open review comments.' : 'No comments here.'} Client reviewers are added on the Users page (role: Client reviewer).</p>
         </div>
       ) : (
-        <div className="mt-4 space-y-6">
-          {sheets.map(({ first, items }) => (
+        <>
+        <div ref={paged.anchor} key={paged.pageKey} className="qa-fade mt-4 space-y-6">
+          {paged.rows.map(({ first, items }) => (
             <section key={first.sheetId}>
               <div className="flex items-center gap-2">
                 <h2 className="truncate font-medium">{first.sheetName}</h2>
@@ -303,6 +313,8 @@ function CommentsTab({ comments, onChange }: { comments: Comment[] | null; onCha
             </section>
           ))}
         </div>
+        {footer && createPortal(<Pager {...paged.pager} noun={['sheet with comments', 'sheets with comments']} footer className="rounded-b-3xl px-8" />, footer)}
+        </>
       )}
     </div>
   )

@@ -1,33 +1,43 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, FileSpreadsheet, List, LogOut, MessageSquare, Table2, X } from 'lucide-react'
+import { Pager, usePaged } from '../components/Pager.tsx'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Download, Pencil, FileSpreadsheet, List, Loader2, MessageSquare, Table2, X } from 'lucide-react'
 import { go, type Route } from '../App.tsx'
-import { Button, cx, IconButton, SkeletonRows, SortTh, sortRows, StatusPill, useSort } from '../components/ui.tsx'
+import { Button, cx, IconButton, ProfileMenu, SkeletonRows, SortTh, sortRows, StatusPill, useSort } from '../components/ui.tsx'
 import { CommentThread } from '../components/CommentThread.tsx'
 import { SheetView } from '../components/SheetView.tsx'
-import { signOut, useMe } from '../lib/auth.ts'
+import { useMe } from '../lib/auth.ts'
 import { addComment, listComments, type Comment } from '../lib/comments.ts'
 import { api, listDocs, loadImages } from '../lib/store.ts'
 import { progress, sheetFileName, type Evidence, type QaDoc, type TestCase } from '../lib/types.ts'
 
+const ProfileView = lazy(() => import('./ProfileView.tsx').then((m) => ({ default: m.ProfileView })))
+
 /**
  * What a client reviewer sees: their client's sheets, read only, and comments. The server enforces the
  * same: a reviewer gets no other sheet and cannot change anything (server/access.ts).
+ * The team gets the same review page at #/review/<id> (the link put in the ticket), with a way back to editing.
  */
 export function ReviewerApp({ route }: { route: Route }) {
   const me = useMe()!
+  const team = me.role !== 'reviewer'
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-3 px-6 py-3">
-        <img src="/favicon.svg" alt="" className="h-8 w-8" />
-        <span className="text-xl text-muted">QA Tool</span>
-        <span className="max-w-[50vw] truncate rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-xs text-[#1967d2]">Reviewer · {[...(me.envs ?? []).map((e) => `all ${e} clients`), ...(me.clients ?? [])].join(', ')}</span>
-        <div className="ml-auto flex items-center gap-2 text-sm">
-          <span className="text-right"><span className="block">{me.name}</span><span className="block text-xs text-faint">{me.email}</span></span>
-          <IconButton label="Sign out" onClick={() => void signOut()}><LogOut size={16} /></IconButton>
-        </div>
+        <button onClick={() => go({ page: 'home' })} className="flex items-center gap-3 rounded-full pr-2 hover:bg-hover" title={team ? 'Home' : 'Sheets to review'}>
+          <img src="/favicon.svg" alt="" className="h-8 w-8" />
+          <span className="text-xl text-muted">QA Tool</span>
+        </button>
+        {team
+          ? <span className="rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-xs text-[#1967d2]">Review page</span>
+          : <span className="max-w-[50vw] truncate rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-xs text-[#1967d2]">Reviewer · {[...(me.envs ?? []).map((e) => `all ${e} clients`), ...(me.clients ?? [])].join(', ')}</span>}
+        <div className="ml-auto"><ProfileMenu /></div>
       </header>
       <main className="mx-3 mb-3 flex min-h-0 flex-1 flex-col rounded-3xl bg-surface">
-        {route.page === 'qa' ? <ReviewSheet key={route.id} id={route.id} /> : <SheetList />}
+        <div key={route.page === 'qa' || route.page === 'review' ? route.id : route.page} className="qa-page flex min-h-0 flex-1 flex-col">
+        {route.page === 'qa' || route.page === 'review' ? <ReviewSheet key={route.id} id={route.id} team={team} />
+          : route.page === 'profile' ? <Suspense fallback={<div className="p-8"><SkeletonRows /></div>}><ProfileView /></Suspense>
+          : <SheetList />}
+        </div>
       </main>
     </div>
   )
@@ -43,13 +53,16 @@ function SheetList() {
   }, [])
   const [sort, onSort] = useSort('review-sheets', { key: 'modified', dir: 'desc' })
   const shown = sortRows(docs ?? [], sort, (d, k) => (k === 'name' ? sheetFileName(d) : k === 'client' ? d.client : k === 'comments' ? comments.filter((c) => c.sheetId === d.id).length : d.updatedAt))
+  const paged = usePaged('review-sheets', shown, sort)
   return (
+    <div className="flex min-h-0 flex-1 flex-col">
     <div className="min-h-0 flex-1 overflow-auto px-8 py-6">
       <h1 className="text-[26px]">Sheets to review</h1>
       <p className="mt-1 text-muted">Open a sheet to read it and leave comments on a test case or on the whole sheet. The QA team sees your comments and answers them.</p>
       {error && <p className="mt-4 rounded-lg bg-fail-soft p-3 text-sm text-fail">{error}</p>}
       {!docs ? <div className="mt-4"><SkeletonRows /></div> : !docs.length ? <p className="mt-10 text-center text-muted">No sheets for your client yet.</p> : (
-        <table className="mt-4 w-full table-fixed text-left text-sm">
+        <>
+        <table ref={paged.anchor} className="mt-4 w-full table-fixed text-left text-sm">
           <thead>
             <tr className="border-b border-line">
               <SortTh label="Name" k="name" sort={sort} onSort={onSort} className="px-4 py-3" />
@@ -59,8 +72,8 @@ function SheetList() {
               <SortTh label="Modified" k="modified" sort={sort} onSort={onSort} firstDir="desc" className="w-36 px-3 py-3" />
             </tr>
           </thead>
-          <tbody>
-            {shown.map((d) => {
+          <tbody key={paged.pageKey}>
+            {paged.rows.map((d) => {
               const p = progress(d)
               const mine = comments.filter((c) => c.sheetId === d.id)
               const open = mine.filter((c) => !c.resolved).length
@@ -76,12 +89,15 @@ function SheetList() {
             })}
           </tbody>
         </table>
+        </>
       )}
+    </div>
+    <Pager {...paged.pager} noun="sheet" footer className="rounded-b-3xl px-8" />
     </div>
   )
 }
 
-function ReviewSheet({ id }: { id: string }) {
+function ReviewSheet({ id, team }: { id: string; team: boolean }) {
   const [doc, setDoc] = useState<QaDoc | null>(null)
   const [error, setError] = useState('')
   const [images, setImages] = useState<Record<string, Evidence>>({})
@@ -91,6 +107,9 @@ function ReviewSheet({ id }: { id: string }) {
   const [busy, setBusy] = useState(false)
   const [viewing, setViewing] = useState<Evidence | null>(null)
   const [showResolved, setShowResolved] = useState(false)
+  const me = useMe()!
+  /** Report download: what it is doing, or why it failed. */
+  const [report, setReport] = useState<{ busy: string } | { error: string } | null>(null)
   // Sheet view: the sheet as it is shared (Sheet1 + screenshot tabs); list view: steps one after another.
   const [view, setView] = useState<'sheet' | 'list'>(() => (localStorage.getItem('qa.review.view') === 'list' ? 'list' : 'sheet'))
   const pickView = (v: 'sheet' | 'list') => { setView(v); localStorage.setItem('qa.review.view', v) }
@@ -127,19 +146,51 @@ function ReviewSheet({ id }: { id: string }) {
     }
   }
 
+  /** The detailed report (.xlsx): summary, the sheet as shared with its screenshots, and the comments. */
+  const downloadReport = async () => {
+    if (!doc) return
+    try {
+      const missing = doc.evidence.filter((e) => !images[e.id]?.dataUrl && e.file)
+      const got: Record<string, Evidence> = {}
+      if (missing.length) {
+        let left = missing.length
+        setReport({ busy: `Loading ${left} screenshot${left === 1 ? '' : 's'}…` })
+        await loadImages(doc.id, missing, (e) => { got[e.id] = e; left--; setReport({ busy: `Loading ${left} screenshot${left === 1 ? '' : 's'}…` }) })
+        setImages((m) => ({ ...m, ...got }))
+      }
+      setReport({ busy: 'Preparing report…' })
+      const [{ buildReport, downloadBlob, reportFileName }, latest] = await Promise.all([import('../lib/exportXlsx.ts'), listComments(id).catch(() => comments)])
+      setComments(latest)
+      const full = { ...doc, evidence: doc.evidence.map((e) => got[e.id] ?? images[e.id] ?? e) }
+      downloadBlob(await buildReport(full, { comments: latest, by: me.name }), reportFileName(doc))
+      setReport(null)
+    } catch (e) {
+      setReport({ error: `Could not make the report: ${(e as Error).message}` })
+    }
+  }
+
   if (!doc) return error ? <p className="m-8 rounded-lg bg-fail-soft p-3 text-sm text-fail">{error}</p> : <div className="p-8"><SkeletonRows /></div>
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-6 pt-5 pb-3">
-          <IconButton label="Back to the list" onClick={() => go({ page: 'home' })}><ArrowLeft size={18} /></IconButton>
+          <IconButton label={team ? 'Back to home' : 'Back to the list'} onClick={() => go({ page: 'home' })}><ArrowLeft size={18} /></IconButton>
           <div className="min-w-0">
             <h1 className="truncate text-lg">{sheetFileName(doc)}</h1>
             <p className="text-xs text-muted">{doc.client} · {doc.flow}{doc.ticketNo ? ` · Ticket #${doc.ticketNo.replace(/^#/, '')}` : ''} · read only · click a test case to comment on it</p>
           </div>
-          <div className="ml-auto flex overflow-hidden rounded-full border border-line bg-surface" role="radiogroup" aria-label="Show the sheet as">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {team && <Button variant="outline" icon={<Pencil size={16} />} onClick={() => go({ page: 'qa', id })}>Edit sheet</Button>}
+            {report && 'error' in report && <span className="max-w-72 text-xs text-fail" role="alert">{report.error}</span>}
+            <Button variant="outline" disabled={!!report && 'busy' in report} onClick={() => void downloadReport()}
+              icon={report && 'busy' in report ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              title="Excel file: summary of results, every test case with its screenshots, and all comments">
+              {report && 'busy' in report ? report.busy : 'Download report'}
+            </Button>
+          </div>
+          <div className="flex shrink-0 overflow-hidden rounded-full border border-line bg-surface" role="radiogroup" aria-label="Show the sheet as">
             {([['sheet', 'Sheet view', Table2], ['list', 'List view', List]] as const).map(([v, label, Icon]) => (
-              <button key={v} role="radio" aria-checked={view === v} onClick={() => pickView(v)} className={cx('flex items-center gap-1.5 px-3 py-1.5 text-sm', view === v ? 'bg-primary-soft font-medium text-[#001d35]' : 'text-muted hover:bg-hover')}>
+              <button key={v} role="radio" aria-checked={view === v} onClick={() => pickView(v)} className={cx('flex items-center gap-1.5 px-3 py-1.5 text-sm whitespace-nowrap', view === v ? 'bg-primary-soft font-medium text-[#001d35]' : 'text-muted hover:bg-hover')}>
                 <Icon size={15} /> {label}
               </button>
             ))}
@@ -219,15 +270,15 @@ function ReviewSheet({ id }: { id: string }) {
         <div className="min-h-0 flex-1 space-y-2 overflow-auto px-4 py-3">
           {!shown.length && <p className="pt-6 text-center text-sm text-faint">{target ? `No comments on ${target.tcId} yet.` : 'No comments yet.'}</p>}
           {shown.map((c) => (
-            <CommentThread key={c.id} c={c} canResolve={false} onChange={update}
+            <CommentThread key={c.id} c={c} canResolve={team} onChange={update}
               onCase={(caseId) => setTarget(doc.steps.flatMap((s) => s.cases).find((x) => x.id === caseId) ?? null)} />
           ))}
         </div>
       </aside>
 
       {viewing && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-6" onClick={() => setViewing(null)}>
-          <img src={viewing.dataUrl} alt={viewing.name} className="max-h-full max-w-full rounded-lg bg-white" />
+        <div className="qa-backdrop fixed inset-0 z-50 grid place-items-center bg-black/70 p-6" onClick={() => setViewing(null)}>
+          <img src={viewing.dataUrl} alt={viewing.name} className="qa-dialog max-h-full max-w-full rounded-lg bg-white" />
         </div>
       )}
     </div>

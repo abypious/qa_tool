@@ -9,8 +9,8 @@ import { OWNERS } from './types.ts'
 
 /** reviewer: someone from a client who can only read their client's sheets and comment on them. */
 export type Role = 'admin' | 'member' | 'reviewer'
-export interface Me { email: string; name: string; role: Role; picture?: string; clients?: string[]; envs?: string[] }
-export interface Person { email: string; name: string }
+export interface Me { email: string; name: string; role: Role; picture?: string; clients?: string[]; envs?: string[]; avatar?: string }
+export interface Person { email: string; name: string; avatar?: string }
 export interface Activity { at: string; action: string; target?: string; sheetId?: string; count?: number }
 export interface UserRow extends Person { role: Role; clients?: string[]; envs?: string[]; addedBy: string; addedAt: string; lastLogin?: string; lastActivity: Activity | null }
 
@@ -85,3 +85,46 @@ export async function removeUser(email: string) {
 }
 
 export const userActivity = (email: string) => api<Activity[]>(`/users/${encodeURIComponent(email)}/activity`)
+
+// ───────── Access requests ─────────
+
+export interface AccessRequest { email: string; name: string; reason: string; at: string }
+/** After a Google sign-in that is not on the list: who they are (from Google) and their open request, if any. */
+export type AccessPass = { pass: false } | { pass: true; email: string; name: string; request: AccessRequest | null }
+
+export const accessPass = () => api<AccessPass>('/access/request')
+export const sendAccessRequest = (name: string, reason: string) =>
+  api<AccessRequest>('/access/request', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, reason }) })
+export const listAccessRequests = () => api<AccessRequest[]>('/access/requests')
+export const declineAccessRequest = (email: string) => api(`/access/requests/${encodeURIComponent(email)}`, { method: 'DELETE' })
+
+// ───────── Your own profile ─────────
+
+export interface MyProfile extends Me {
+  /** Name of the admin who added you ('server settings' for ADMIN_EMAILS). */
+  addedBy: string
+  addedAt: string
+  lastLogin: string | null
+  /** Admin through the server's ADMIN_EMAILS: cannot be deleted from the Profile page. */
+  fixedAdmin: boolean
+  /** Comments and replies you wrote. */
+  comments: number
+  activity: Activity[]
+}
+export const loadProfile = () => api<MyProfile>('/me')
+
+/** Your picture (one of lib/avatars.ts); shown at once everywhere. */
+export async function setMyAvatar(avatar: string): Promise<void> {
+  await api('/me/avatar', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ avatar }) })
+  if (state.me) set({ me: { ...state.me, avatar }, people: state.people.map((p) => (p.email === state.me!.email ? { ...p, avatar } : p)) })
+}
+
+/** Shown once on the sign-in screen after you deleted your details. */
+export const LOGIN_NOTICE = 'qa.loginNotice'
+
+/** Deletes your details (type your email to confirm); you are signed out. */
+export async function deleteMyDetails(confirm: string): Promise<void> {
+  await api('/me', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm }) })
+  try { sessionStorage.setItem(LOGIN_NOTICE, 'Your details were deleted from the QA Tool and you were signed out.') } catch { /* private mode */ }
+  window.dispatchEvent(new Event(SIGN_IN_NEEDED)) // signed-out screen; also forgets the Drive token
+}

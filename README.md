@@ -2,7 +2,7 @@
 
 Builds the OIP interface QA sheet (the `STCD_<Interface>_<dd-mm-yyyy>` Google Sheet) without copying an old one by hand.
 
-1. **New** → enter the Redmine ticket no, client and interface name. The flow (API to File, File to API, API to API) and its steps are worked out from the name.
+1. **New** → enter the Redmine ticket no, client, interface name and the OIP job ID. The flow and its steps are worked out from the job's step history (one row per OIP step, with its step ID); then pick the run to fill the test cases from. Without the VPN, **Continue without step history** suggests the steps from the interface name instead.
 2. **Builder** → the standard test cases for each step are already in place. Drag more steps from the **Step library** panel, reorder them, and add optional or business-rule cases.
 3. For each test case: paste the actual output (tokens and passwords are masked automatically), paste screenshots with **Ctrl+V**, and set Pass / Partial / Fail.
 4. **Preview** → see the sheet exactly as it will be exported.
@@ -17,7 +17,7 @@ npm install
 cp .env.example .env   # fill in the SFTP details (ask the team), then:
 npm run sftp:check     # checks the connection and the folder
 npm run dev            # starts the API (port 8788) and the app: http://localhost:5173
-npm test               # unit tests (flow detection, masking, export)
+npm test               # unit tests
 ```
 
 ## Where things are stored
@@ -30,6 +30,10 @@ QA sheets are stored in the team SFTP folder set in `.env` (`SFTP_BASE_PATH`):
   sheets/<id>/images/<id>.png     its screenshots, one file each
   exports/STCD_<Interface>_<date>.xlsx   a copy of every workbook you download or save to Drive
   clients.json                    the client list (Client list page)
+  library.json                    the team's own library steps
+  library-defaults.json           admins' changes to the default library steps
+  users.json, comments.json, …    users, reviewer comments
+  access-requests.json            people asking for access (name, email, reason)
 ```
 
 The client list is company data, so it lives only in this folder and never in git. To load it the first time, use the OIP Work Tracker client master:
@@ -42,12 +46,25 @@ The browser never sees the SFTP credentials. It talks only to the small local AP
 The server's host key is pinned (`SFTP_HOST_FINGERPRINT`), so the app will not connect to a different machine.
 That server refuses folder renames, so nothing relies on renaming. Deleting a sheet removes its folder.
 
+### Speed
+
+- Connecting to the SFTP server takes about 3 s (its own handshake and sign-in), so the API keeps one connection open. When the connection has been idle for over 20 s, the API checks it with a quick ping (4 s timeout) before using it, instead of waiting on a dead connection.
+- Files are read in pieces requested in parallel, not one piece after another. A 1.4 MB screenshot now takes about 0.8 s instead of 4.5 s.
+- A missing file is read once and treated as "not there". The API no longer checks that a file exists and then reads it.
+- The browser asks for the sheet list, or for the open sheet, as the page starts loading, before the app's code has finished loading.
+- The client list is cached in the browser for 60 s.
+- Writes still go one at a time, because the server's storage does not handle parallel writes to one folder.
+
 ## Sign-in and users
 
 Everyone signs in with Google, and only the emails on the **Users** page (under Client list) can get in. The server checks every API call, so the data is protected even if someone calls the API directly.
 
 - **Admins** add or remove people, set their name (it becomes their owner name on sheets and library steps) and see each person's activity: sign-ins, sheets created / edited / deleted / exported, client list and library changes, and user changes. **Members** see their own activity.
 - The list is `users.json` in the SFTP folder; activity is under `activity/<person>/<yyyy-mm>.json`.
+- **Your profile** (top right → Your profile, `#/profile`): everyone, reviewers included, sees what the tool keeps about them (name, Google account, role, who added them and when, last sign-in, comments written, sheets owned) and their recent activity, and choose their **picture**: one of 12 calm scenes drawn in the app (`src/components/Avatar.tsx`; nothing is loaded from outside), picked from their email until they choose. **Delete my details** (type your email to confirm) removes their users-list entry, activity history, saved Google Drive sign-in and any access request, and signs them out; their comments stay as "Former user"; sheets and library steps stay. Admins from `ADMIN_EMAILS`, and the only admin, cannot delete themselves.
+- **Review page and ticket comment:** every sheet has a review page at `#/review/<sheet id>`: read-only, with comments and **Download report**. Admins and members get it too, with **Edit sheet** and Resolve on comments. **Share** in the sheet editor has a **Ticket comment** to copy into the ticket after QA ("Please find the updated Testcase Document <review link> …"); it can be edited before copying, or just the link copied. Someone not signed in signs in first and lands on the same page; a reviewer only gets sheets of their own clients.
+- **Client reviewers** see only their client's sheets (passwords, tokens and connection details hidden), comment on them, and can **Download report** on a sheet: an Excel file with a Summary tab (details, results, results by step, failed and partially passed cases, comment count), the sheet as shared with its screenshot tabs, and a Comments tab with replies. It is built in their browser from what they can already see.
+- **Requesting access:** someone who signs in with a Google account that isn't on the list gets a "Request access" form (their email comes from Google; they give their name and a reason). Admins see the requests on **Users** (with a count on the menu item) and either **Approve…** (choose the role, and clients for a reviewer) or **Decline**. The pass that lets them send a request lasts 30 minutes and can't be used to sign in.
 - Sessions last 7 days. Removing a person signs them out at once.
 - **One sign-in, no popups**: with `GOOGLE_CLIENT_SECRET` set (server only), sign-in goes to Google's page and back; the first time Google also asks for Drive access (only files this app creates). The server keeps that permission encrypted (`tokens/` in the SFTP folder), so **Open in Google Sheets** never shows a Google window. Without the secret, sign-in and Drive use Google's popups.
   - Google Cloud → Clients → the web client → **Authorized redirect URIs**: `https://qatool-nine.vercel.app/api/auth/callback` and `http://localhost:5173/api/auth/callback`.
@@ -67,8 +84,10 @@ Already set up: the app uses the team's OAuth client (Google Cloud project **qa_
 
 ## Changing the standard test cases
 
-- **Team steps**: add, edit or remove them on the **Step library** page (name, step label, group, owner, test cases). They are shared through `library.json` in the SFTP folder.
-- **Standard steps** (Bizom / Client Token; Source: Get API, File Read, DB Read, Bizom Report; Destination: Post API, File Write, DB Write; Checks: Mapping, Business Rule, Job Settings, Subloop) are fixed for everyone and can only be changed in [src/lib/library.ts](src/lib/library.ts).
+The **Step library** page has two parts, kept apart:
+
+- **Default library** (Token, Get / Post API, File Read / Write, DB Read / Write, Bizom Report, Mapping, Job Settings, GraalVM, Global Variable…): built into [src/lib/library.ts](src/lib/library.ts). Only **admins** can edit them (name, step label, description, test cases); the changes are saved in `library-defaults.json` and can be undone to get the built-in version back. The group can't change.
+- **Team library**: anyone on the team adds, edits or removes their own steps (with an owner). Saved in `library.json`.
 
 ## Layout
 
@@ -81,22 +100,27 @@ Already set up: the app uses the team's OAuth client (Google Cloud project **qa_
   - `drive.ts` – Google sign-in and upload
   - `store.ts` – talks to the API (and moves sheets from the first, browser-only version)
   - `checks.ts` – the "ready to share?" checklist
+  - `stepHistory.ts`, `oip.ts` – OIP step history: what each step is, the plan for a new sheet, filling from a run
 - `src/pages/`, `src/components/` – the UI
+  - `ui.tsx` has `Collapse`, which opens and closes a section smoothly. It is used for test cases and ticket notes.
+  - Motion lives in `src/index.css` (`qa-page`, `qa-dialog`, `qa-menu`, `qa-toast`, `qa-collapse`, …). It is switched off when the system asks for reduced motion.
+  - The step library panel in the sheet editor can be hidden. The choice is remembered in this browser.
+  - `Pager.tsx` pages long tables (`usePaged` + `<Pager>`) on Home, the reviewers' sheet list, Client list, Users, activity and the Resolver's comments. The pager is fixed at the bottom of the page and always shown, so it never moves. Rows per page (10 / 25 / 50 / 100) are remembered in the browser, and the page is remembered for the visit. A new search, filter or sort goes back to page 1. ← / → / Home / End move between pages. The page logic is in `src/lib/paging.ts`.
 - `server/` – the API and SFTP storage (`storage/` is copied from OIP Mapping Studio)
 
 ## Next steps
 
 - **Mapping Check**: import the client mapping sheet using the OIP Mapping Studio importer (`~/Documents/Mapping/shared`), list every destination field in its own tab, compare it with the actual payload (`comparePayloads`), and turn filter, grouping and sum rules into TC_REQ cases.
 - **Redmine**: fetch the ticket subject, description and comments by ticket number through the Redmine REST API, using an API key.
-- **OIP**: once the dev team confirms an API, read step settings, job settings and run logs, so the token, SFTP and job checks can be filled in automatically.
-- **Multi-user**: storage is already shared. Still needed: a login, and protection against two people editing the same sheet at once (today the last save wins).
+- **OIP admin API**: read a job's step list (`stepRest/getStep?jobDetailId=`) and job settings directly, instead of working them out from step history.
+- **Step history without the VPN**: needs a small relay on a machine that stays on the VPN.
 
 ## Deploying on Vercel
 
 The repo builds for Vercel as-is (Build Output API, set up by `vercel.json`):
 
 1. Import the GitHub repo in Vercel. `vercel.json` sets the build (`npm run vercel-build`); leave Build Command and Output Directory empty in the project settings.
-2. Settings → Environment Variables: add `SFTP_HOST`, `SFTP_PORT`, `SFTP_USERNAME`, `SFTP_PASSWORD`, `SFTP_BASE_PATH`, `SFTP_HOST_FINGERPRINT` (same values as your local `.env`).
+2. Settings → Environment Variables: add the variables from [.env.example](.env.example) (same values as your local `.env`). Step history is not reachable from Vercel (VPN only), so leave `STEP_HISTORY_URL` out there.
 3. Deploy. `/api/health` should answer `"healthy": true`.
 
 Notes:

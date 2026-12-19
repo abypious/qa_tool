@@ -92,7 +92,7 @@ export function SheetView({ doc, selected, onSelect, comments }: {
             <button onClick={() => setTab('main')} className="mb-3 block text-left text-[13px] font-bold text-[#1155cc] underline">{sheet.title}   ← back to Sheet1</button>
             <div className="space-y-4">
               {sheet.images.map((img) => img.dataUrl
-                ? <img key={img.id} src={img.dataUrl} alt={img.name} style={{ maxWidth: Math.min(img.width, 1100) }} className="block border border-line" />
+                ? <img key={img.id} src={img.dataUrl} alt={img.name} width={img.width || undefined} height={img.height || undefined} style={{ maxWidth: Math.min(img.width || 1100, 1100) }} className="qa-fade block h-auto w-full border border-line" />
                 : <Skeleton key={img.id} className="block rounded-none" style={{ width: Math.min(img.width || 600, 1100), aspectRatio: `${img.width || 4} / ${img.height || 3}`, maxWidth: '100%' }} />)}
             </div>
           </div>

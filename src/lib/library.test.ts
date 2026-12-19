@@ -1,14 +1,55 @@
 import { describe, expect, it } from 'vitest'
-import { apiSide, available, baseTcId, GROUPS, nameTaken, PRESETS, presetById, sideTcId, stepFromPreset, tagApiCases, TEAM_START, uniqueTcIds } from './library.ts'
+import { apiSide, available, baseTcId, freeTcId, GROUPS, renumberTcIds, tcIdCounts, nameTaken, PRESETS, presetById, sideTcId, stepFromPreset, tagApiCases, TEAM_START, uniqueTcIds, withEdits, type Preset } from './library.ts'
 import { detectInterface, presetsForFlow } from './detect.ts'
 import { guessPreset } from './importXlsx.ts'
 import { cleanEntry } from '../../server/library.ts'
 
+describe('test case ID numbering', () => {
+  const step = (ids: string[]) => ({ ...stepFromPreset('global-variable'), cases: ids.map((tcId) => ({ ...stepFromPreset('global-variable').cases[0]!, tcId })) })
+
+  it('counts repeats ignoring case and spaces', () => {
+    const m = tcIdCounts(['TC_REQ_001', ' tc_req_001', 'TC_REQ_002', ''])
+    expect(m.get('TC_REQ_001')).toBe(2)
+    expect(m.get('TC_REQ_002')).toBe(1)
+    expect(m.has('')).toBe(false)
+  })
+
+  it('suggests one past the highest number of the family', () => {
+    expect(freeTcId('TC_REQ_002', ['TC_REQ_002', 'TC_REQ_002', 'TC_REQ_007', 'TC_RES_020'])).toBe('TC_REQ_008')
+    expect(freeTcId('TC_CL_API_003', ['TC_CL_API_003', 'TC_API_009'])).toBe('TC_CL_API_004')
+    expect(freeTcId('Custom check', ['Custom check'])).toBeUndefined()
+  })
+
+  it('renumbers each family from 001 in sheet order, leaving other IDs', () => {
+    const steps = [step(['TC_REQ_004', 'TC_BZ_API_007']), step(['TC_REQ_002', 'TC_REQ_002', 'Custom check', 'TC_BZ_API_001'])]
+    const { steps: out, changes } = renumberTcIds(steps)
+    expect(out.map((s) => s.cases.map((c) => c.tcId))).toEqual([['TC_REQ_001', 'TC_BZ_API_001'], ['TC_REQ_002', 'TC_REQ_003', 'Custom check', 'TC_BZ_API_002']])
+    expect(changes).toEqual([['TC_REQ_004', 'TC_REQ_001'], ['TC_BZ_API_007', 'TC_BZ_API_001'], ['TC_REQ_002', 'TC_REQ_003'], ['TC_BZ_API_001', 'TC_BZ_API_002']])
+  })
+
+  it('changes nothing when the IDs are already in order', () => {
+    const steps = [step(['TC_REQ_001', 'TC_REQ_002'])]
+    const r = renumberTcIds(steps)
+    expect(r.changes).toEqual([])
+    expect(r.steps[0]).toBe(steps[0])
+  })
+})
+
 describe('step library', () => {
-  it('has the fixed standard set: tokens, one API / File / DB per side plus Bizom Report, four checks', () => {
+  it('lays admin edits over the default steps, keeping id, group and numbering', () => {
+    const gv = PRESETS.find((p) => p.id === 'global-variable')!
+    const edit = { ...gv, name: 'Global Var', group: 'Source', numbered: false, cases: gv.cases.slice(0, 1) } as Preset
+    const out = withEdits([edit, { ...edit, id: 'gone-from-app' }])
+    expect(out.map((p) => p.id)).toEqual(PRESETS.map((p) => p.id))
+    expect(out.find((p) => p.id === 'global-variable')).toMatchObject({ name: 'Global Var', group: gv.group, numbered: gv.numbered, builtIn: true, edited: true, cases: gv.cases.slice(0, 1) })
+    expect(out.filter((p) => p.edited).length).toBe(1)
+    expect(withEdits([])).toEqual(PRESETS)
+  })
+
+  it('has the fixed standard set: tokens, one API / File / DB per side plus Bizom Report and its S3 link, four checks', () => {
     const by = (g: string) => PRESETS.filter((p) => p.group === g).map((p) => p.name)
     expect(by('Authentication')).toEqual(['Bizom Token', 'Client Token'])
-    expect(by('Source')).toEqual(['Get API', 'File Read', 'DB Read', 'Bizom Report'])
+    expect(by('Source')).toEqual(['Get API', 'File Read', 'DB Read', 'Bizom Report', 'Report S3 URL'])
     expect(by('Destination')).toEqual(['Post API', 'File Write', 'DB Write'])
     expect(by('Checks')).toEqual(['Mapping', 'Business Rule', 'Job Settings', 'Subloop'])
     expect(by('Other')).toEqual(['GraalVM', 'Global Variable'])
@@ -16,8 +57,10 @@ describe('step library', () => {
     expect(GROUPS).toHaveLength(5)
   })
 
-  it('starts the team entries with the report S3 link and Bizom / client API steps, owned and editable', () => {
-    expect(TEAM_START.map((p) => p.id)).toEqual(['bizom-report-s3', 'bizom-get', 'client-get', 'bizom-post', 'client-post'])
+  it('has the report S3 link as a standard step, and starts the team entries with the Bizom / client API steps', () => {
+    expect(presetById('bizom-report-s3')).toMatchObject({ builtIn: true, group: 'Source', name: 'Report S3 URL' })
+    expect(available('bizom-report-s3')).toBe('bizom-report-s3')
+    expect(TEAM_START.map((p) => p.id)).toEqual(['bizom-get', 'client-get', 'bizom-post', 'client-post'])
     expect(TEAM_START.every((p) => !p.builtIn && p.owner)).toBe(true)
     expect(stepFromPreset('bizom-report').cases.length).toBeGreaterThan(0)
   })
@@ -78,7 +121,7 @@ describe('Bizom / client API test case IDs', () => {
     const s = stepFromPreset('source-api')
     expect(s.cases[0]!.tcId).toBe('TC_API_003') // no URL yet
     const cl = tagApiCases({ ...s, apiUsed: 'https://erp.client.com/api' })
-    expect(cl.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006'])
+    expect(cl.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006', 'TC_CL_API_015'])
     const bz = tagApiCases({ ...cl, apiUsed: 'https://api.bizom.in/x' })
     expect(bz.cases[0]!.tcId).toBe('TC_BZ_API_003')
     expect(baseTcId('TC_BZ_API_003')).toBe('TC_API_003')
@@ -99,8 +142,9 @@ describe('test case numbers are not repeated in a sheet', () => {
     const all = steps.flatMap((s) => s.cases.map((c) => c.tcId))
     expect(new Set(all).size).toBe(all.length)
     expect(steps[0]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_001', 'TC_CL_API_002'])
-    expect(steps[1]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006'])
-    expect(steps[2]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_007', 'TC_CL_API_008', 'TC_CL_API_009', 'TC_CL_API_010'])
+    expect(steps[1]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_003', 'TC_CL_API_004', 'TC_CL_API_005', 'TC_CL_API_006', 'TC_CL_API_015'])
+    // Taken numbers move on past the highest one in use (015).
+    expect(steps[2]!.cases.map((c) => c.tcId)).toEqual(['TC_CL_API_016', 'TC_CL_API_017', 'TC_CL_API_018', 'TC_CL_API_019'])
   })
 
   it('leaves IDs that are free, other families and IDs without a number alone', () => {

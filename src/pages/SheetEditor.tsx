@@ -531,7 +531,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-white text-ink">
+    <div className="qa-fade fixed inset-0 z-40 flex flex-col bg-white text-ink">
       {/* Title + toolbar */}
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <IconButton label="Close (back to the steps)" onClick={onClose}><X size={20} /></IconButton>
@@ -685,7 +685,7 @@ export function SheetEditor({ doc, mutate, onAddImages, onClose, onShare }: {
                   className={cx('relative w-fit cursor-grab border-t-4 active:cursor-grabbing', dropAt === `img-${img.id}` ? 'border-t-[#1a73e8]' : 'border-t-transparent')}
                 >
                   {img.dataUrl
-                    ? <img src={img.dataUrl} alt={img.name} draggable={false} style={{ maxWidth: Math.min(img.width, 1100) }} className={cx('block border', selImg === img.id ? 'border-transparent outline-3 outline-[#1a73e8]' : 'border-line')} />
+                    ? <img src={img.dataUrl} alt={img.name} draggable={false} width={img.width || undefined} height={img.height || undefined} style={{ maxWidth: Math.min(img.width || 1100, 1100) }} className={cx('qa-fade block h-auto border', selImg === img.id ? 'border-transparent outline-3 outline-[#1a73e8]' : 'border-line')} />
                     : <Skeleton className="block rounded-none" style={{ width: Math.min(img.width || 600, 1100), aspectRatio: `${img.width || 4} / ${img.height || 3}`, maxWidth: '100%' }} />}
                 </div>
               ))}

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
-import type { RemoteFs } from './storage/remoteFs.ts'
+import { readIfExists, type RemoteFs } from './storage/remoteFs.ts'
 import { GOOGLE_CLIENT_ID, normEmail } from './auth.ts'
 
 /**
@@ -70,9 +70,10 @@ export class TokenStore {
 
   async get(email: string): Promise<string | null> {
     const p = this.#path(email)
-    if (!(await this.#fs.exists(p))) return null
+    const buf = await readIfExists(this.#fs, p)
+    if (!buf) return null
     try {
-      const { iv, tag, data } = JSON.parse((await this.#fs.read(p)).toString('utf8')) as { iv: string; tag: string; data: string }
+      const { iv, tag, data } = JSON.parse(buf.toString('utf8')) as { iv: string; tag: string; data: string }
       const d = createDecipheriv('aes-256-gcm', this.#key, Buffer.from(iv, 'base64'))
       d.setAuthTag(Buffer.from(tag, 'base64'))
       return Buffer.concat([d.update(Buffer.from(data, 'base64')), d.final()]).toString('utf8')

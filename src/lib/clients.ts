@@ -28,7 +28,21 @@ export const emptyClient = (name = ''): Client => ({ name, priority: 'MED', env:
 
 export const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-export const loadClients = () => api<ClientList>('/clients')
+/**
+ * The client list, kept for a minute: several pages and dialogs need it and it is ~30 KB, so moving
+ * between pages no longer fetches it each time. Saving replaces it at once; `fresh` asks the server.
+ */
+let kept: { at: number; p: Promise<ClientList> } | null = null
+export function loadClients(opts: { fresh?: boolean } = {}): Promise<ClientList> {
+  if (!opts.fresh && kept && Date.now() - kept.at < 60_000) return kept.p
+  const p = api<ClientList>('/clients')
+  kept = { at: Date.now(), p }
+  p.catch(() => { if (kept?.p === p) kept = null })
+  return p
+}
 
-export const saveClients = (list: ClientList) =>
-  api<ClientList>('/clients', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) })
+export async function saveClients(list: ClientList): Promise<ClientList> {
+  const saved = await api<ClientList>('/clients', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(list) })
+  kept = { at: Date.now(), p: Promise.resolve(saved) }
+  return saved
+}

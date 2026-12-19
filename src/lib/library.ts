@@ -7,10 +7,12 @@ import { api } from './store.ts'
  * we normally write for it (taken from the existing STCD_* sheets).
  *
  * Two kinds of entries:
- *  - Standard steps (PRESETS): fixed in the app, the same for everyone, never edited.
+ *  - Default (standard) steps (PRESETS): built into the app and the same for everyone. Admins can edit
+ *    them on the Library page; the edits are kept apart from the team entries (library-defaults.json)
+ *    and can be undone to get the app's version back.
  *  - Team entries: added and edited by the team on the Library page, each with an owner. They are
  *    stored on the server (library.json). Until the team first saves the library, the team entries
- *    are TEAM_START (the report S3 link, Bizom / client API steps the tool has always offered).
+ *    are TEAM_START (the Bizom / client API steps the tool has always offered).
  */
 
 export interface CaseTemplate {
@@ -58,8 +60,10 @@ export interface Preset {
   extras: CaseTemplate[]
   /** Checks have no step number of their own (like Mapping / Job rows in the sheets). */
   numbered: boolean
-  /** Standard step: fixed in the app, cannot be edited or removed. */
+  /** Default (standard) step: built into the app; only admins edit it, nobody removes it. */
   builtIn?: boolean
+  /** A default step an admin has changed from the app's version. */
+  edited?: boolean
   /** Team entries: who looks after this entry. */
   owner?: string
   updatedAt?: string
@@ -138,9 +142,14 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
       { tcId: 'TC_API_003', input: 'Valid credential is given to get API and the interface is triggered', expected: 'API is returning valid data', testType: 'Positive' },
       { tcId: 'TC_API_004', input: 'Invalid credentials are given to API and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
       { tcId: 'TC_API_005', input: 'GET API is returning valid response', expected: 'For single and multiple data API response should be consistent', testType: 'Validation' },
-      { tcId: 'TC_API_006', input: 'GET API is returning valid response', expected: 'Batch execution is correctly happening', testType: 'Validation' },
+      { tcId: 'TC_API_006', input: 'Batch size is set to ..... and interface is triggered', expected: 'Batch execution is correctly happening', testType: 'Validation' },
+      { tcId: 'TC_API_015', input: 'Correct token is given to the API and interface is triggered', expected: 'Both single and multiple data scenarios are handled', testType: 'Validation' },
     ],
-    extras: [],
+    extras: [
+      { tcId: 'TC_API_016', input: 'Correct token is given to the API and interface is triggered', expected: 'For single and multiple line items, API response should be consistent', testType: 'Validation' },
+      { tcId: 'TC_API_018', input: '', expected: 'Required filter (.....) is configured in the API', testType: 'Validation' },
+      { tcId: 'TC_API_019', input: 'GET API is returning valid response', expected: 'Grouping is done correctly based on .....\n\nAll the line items are included in the group', testType: 'Validation' },
+    ],
     numbered: true,
   },
   {
@@ -157,9 +166,11 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
       { tcId: 'TC_SFTP_006', input: 'Batch size is set to 2 and interface is triggered', expected: 'Data should be read batch by batch\n\nComplete data is fetched', testType: 'Validation' },
       { tcId: 'TC_SFTP_011', input: 'No file is present in new folder', expected: 'Only token step should execute', testType: 'Validation' },
       SFTP_SETTINGS,
-      { tcId: 'TC_SFTP_008', input: 'Grouping is done correctly based on .....', expected: 'Grouping is done correctly based on invoice id\n\nAll the line items are included in the group', testType: 'Validation' },
     ],
-    extras: [SFTP_PATH],
+    extras: [
+      { tcId: 'TC_SFTP_008', input: 'File is placed in path and interface is triggered', expected: 'Grouping is done correctly based on .....\n\nAll the line items are included in the group', testType: 'Validation' },
+      SFTP_PATH,
+    ],
     numbered: true,
   },
   {
@@ -177,10 +188,9 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
       { tcId: 'TC_DB_005', input: 'Incorrect DB credentials are given and interface is triggered', expected: 'It should throw some error message', testType: 'Negative' },
       { tcId: 'TC_DB_006', input: 'DB is returning valid response', expected: 'Batch size is given as ..... and tested in the interface', testType: 'Validation' },
       { tcId: 'TC_DB_007', input: '', expected: 'Mandatory step settings are added', testType: 'Validation' },
-    ],
-    extras: [
       { tcId: 'TC_DB_008', input: 'DB is returning valid response', expected: 'Date filter is added to fetch data for ..... (e.g. 3 months)', testType: 'Validation' },
     ],
+    extras: [],
     numbered: true,
   },
   {
@@ -199,6 +209,21 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
     extras: [],
     numbered: true,
   },
+  {
+    id: 'bizom-report-s3',
+    name: 'Report S3 URL',
+    title: 'Fetch_S3_URL',
+    group: 'Source',
+    description: 'fetchs3URL call that returns the report file link',
+    apiLabel: 'API URL',
+    apiDefault: 'https://reports.bizom.in/reportdownloads/fetchs3URL',
+    cases: [
+      { tcId: 'TC_API_012', input: 'Correct id, filehash and authentication are given to API and interface is triggered', expected: 'API responds with HTTP status 200\n\nAPI should return S3 URL', testType: 'Positive' },
+      { tcId: 'TC_API_013', input: 'Incorrect filehash/id is given to the API and interface is triggered', expected: 'API responds with HTTP error status code\n\nAPI should throw some error message', testType: 'Negative' },
+    ],
+    extras: [],
+    numbered: true,
+  },
 
   // ───────────── Destination: one API, one file, one database ─────────────
   {
@@ -213,10 +238,9 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
       { tcId: 'TC_API_008', input: 'Invalid credentials given to the API and interface is triggered', expected: 'API should throw some error message\n\nAPI responds with an error status code', testType: 'Negative' },
       { tcId: 'TC_API_009', input: 'Interface is triggered', expected: 'All data from get step is posted', testType: 'Validation' },
       PAYLOAD_AS_PER_REQ('TC_API_010', 'Interface is triggered'),
-    ],
-    extras: [
       { tcId: 'TC_API_017', input: 'Mandatory fields are missing in the request', expected: 'API should throw some error message\n\nAPI should return proper result flag', testType: 'Negative' },
     ],
+    extras: [],
     numbered: true,
   },
   {
@@ -224,10 +248,10 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
     name: 'File Write',
     title: 'File_Step',
     group: 'Destination',
-    description: 'Write the data as a file to an SFTP folder',
+    description: 'Create the file from the data and upload it to an SFTP folder (OIP: File create + File upload)',
     apiLabel: 'SFTP connection',
     apiDefault: '',
-    // As in the team's file-posting sheets (e.g. Retailer Master Okaya → LWS file).
+    // In the order the team's file-posting sheets use.
     cases: [
       ...SFTP_CONNECT,
       { tcId: 'TC_SFTP_003', input: 'GET_API is returning valid response. It is passed to File create step', expected: 'File is getting uploaded without any error', testType: 'Positive' },
@@ -235,9 +259,12 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
       SFTP_PATH,
       SFTP_SETTINGS,
       { tcId: 'TC_SFTP_005', input: 'API is returning valid response', expected: 'Complete data from get step is uploaded in file', testType: 'Validation' },
-      { tcId: 'TC_SFTP_006', input: 'API is returning valid response', expected: 'Correct file name is configured', testType: 'Validation' },
     ],
-    extras: [],
+    extras: [
+      { tcId: 'TC_SFTP_006', input: 'API is returning valid response', expected: 'Correct file name is configured', testType: 'Validation' },
+      { tcId: 'TC_SFTP_007', input: 'File is created and passed to File upload step', expected: 'File is getting uploaded to the configured folder without any error', testType: 'Validation' },
+      { tcId: 'TC_SFTP_012', input: 'API is returning valid response', expected: 'File format, headers and delimiter are as per the requirement', testType: 'Validation' },
+    ],
     numbered: true,
   },
   {
@@ -314,8 +341,10 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
     description: 'GraalVM script of the job (transformation / custom logic) runs and gives the expected output',
     apiLabel: '',
     cases: [
-      { tcId: 'TC_GVM_001', input: '', expected: 'GraalVM script is executed without errors', testType: 'Positive' },
-      { tcId: 'TC_GVM_002', input: '', expected: 'GraalVM script output is as expected', testType: 'Validation' },
+      { tcId: 'TC_GVM_001', input: 'Data from the previous step is passed to the GraalVM step and interface is triggered', expected: 'GraalVM script is executed without errors', testType: 'Positive' },
+      { tcId: 'TC_GVM_002', input: 'Previous step returns valid data', expected: 'Script output is as per the requirement (fields added / changed / removed as expected)', testType: 'Validation' },
+      { tcId: 'TC_GVM_003', input: 'Previous step returns no data', expected: 'Script handles empty input without errors', testType: 'Validation' },
+      { tcId: 'TC_GVM_004', input: 'Script is reviewed', expected: 'No hard-coded values or credentials in the script', testType: 'Validation' },
     ],
     extras: [],
     numbered: true,
@@ -325,37 +354,27 @@ const STANDARD: Omit<Preset, 'builtIn'>[] = [
     name: 'Global Variable',
     title: 'Global Variable',
     group: 'Other',
-    description: 'Global variables of the job (e.g. last run time) are read and updated correctly',
+    description: 'Global variables of the job (e.g. last order date) are read before the run and updated after it',
     apiLabel: '',
     cases: [
-      { tcId: 'TC_GV_001', input: '', expected: 'Global variable is read correctly', testType: 'Validation' },
-      { tcId: 'TC_GV_002', input: '', expected: 'Global variable is updated after the run', testType: 'Validation' },
+      { tcId: 'TC_GV_001', input: '', expected: 'Global variable is fetched correctly\n\nGlobal variable is updated correctly', testType: 'Validation' },
     ],
-    extras: [],
+    // The same check in detail, for when a sheet needs it.
+    extras: [
+      { tcId: 'TC_GV_002', input: 'Global variable read step is executed', expected: 'Global variable is fetched correctly (the key returns its stored value)', testType: 'Positive' },
+      { tcId: 'TC_GV_003', input: 'Value of the global variable is used in the next step', expected: 'Value is passed correctly (e.g. as the from date of the Get API)', testType: 'Validation' },
+      { tcId: 'TC_GV_004', input: 'Interface run completes successfully', expected: 'Global variable is updated with the latest value after the run', testType: 'Validation' },
+      { tcId: 'TC_GV_005', input: 'Interface run fails or returns no data', expected: 'Global variable is not updated, so no data is skipped in the next run', testType: 'Negative' },
+    ],
     numbered: true,
   },
 ]
 
-/** Standard steps: fixed, never edited. */
+/** The default steps as built into the app (admins' edits are laid over them by withEdits). */
 export const PRESETS: Preset[] = STANDARD.map((p) => ({ ...p, builtIn: true }))
 
 /** Team entries the library starts with (until the team saves its own list). Editable like any team entry. */
 export const TEAM_START: Preset[] = ([
-  {
-    id: 'bizom-report-s3',
-    name: 'Report S3 URL',
-    title: 'Fetch_S3_URL',
-    group: 'Source',
-    description: 'fetchs3URL call that returns the report file link',
-    apiLabel: 'API URL',
-    apiDefault: 'https://reports.bizom.in/reportdownloads/fetchs3URL',
-    cases: [
-      { tcId: 'TC_API_012', input: 'Correct id, filehash and authentication are given to API and interface is triggered', expected: 'API responds with HTTP status 200\n\nAPI should return S3 URL', testType: 'Positive' },
-      { tcId: 'TC_API_013', input: 'Incorrect filehash/id is given to the API and interface is triggered', expected: 'API responds with HTTP error status code\n\nAPI should throw some error message', testType: 'Negative' },
-    ],
-    extras: [],
-    numbered: true,
-  },
   {
     id: 'bizom-get',
     name: 'Get API (Bizom)',
@@ -428,38 +447,50 @@ export const GROUPS: PresetGroup[] = ['Authentication', 'Source', 'Destination',
 
 // ───────────── The shared library (standard + team entries) ─────────────
 
-interface LibraryState { version: number; team: Preset[]; loaded: boolean; error: string }
-let state: LibraryState = { version: 0, team: TEAM_START, loaded: false, error: '' }
+interface LibraryState { version: number; team: Preset[]; defaults: Preset[]; loaded: boolean; error: string }
+let state: LibraryState = { version: 0, team: TEAM_START, defaults: PRESETS, loaded: false, error: '' }
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((f) => f())
 const set = (next: Partial<LibraryState>) => { state = { ...state, ...next }; emit() }
 
 /** Every step offered in the library right now. */
-export const allPresets = (): Preset[] => [...PRESETS, ...state.team]
-export const teamPresets = (): Preset[] => state.team
+export const allPresets = (): Preset[] => [...state.defaults, ...state.team]
 
 /** Also finds team entries that were since removed, so sheets made from them still show correctly. */
 export const presetById = (id: string): Preset | undefined =>
-  PRESETS.find((p) => p.id === id) ?? state.team.find((p) => p.id === id) ?? TEAM_START.find((p) => p.id === id)
+  state.defaults.find((p) => p.id === id) ?? state.team.find((p) => p.id === id) ?? TEAM_START.find((p) => p.id === id)
 
 /** Standard step that replaces a team entry nobody has in the library any more. */
 const FALLBACK: Record<string, string> = {
-  'bizom-report-s3': 'source-api', 'bizom-get': 'source-api', 'client-get': 'source-api',
+  'bizom-get': 'source-api', 'client-get': 'source-api',
   'bizom-post': 'dest-api', 'client-post': 'dest-api',
 }
 /** `id` if it is in the library now, else the closest standard step. */
 export const available = (id: string): string =>
-  PRESETS.some((p) => p.id === id) || state.team.some((p) => p.id === id) ? id : (FALLBACK[id] ?? id)
+  state.defaults.some((p) => p.id === id) || state.team.some((p) => p.id === id) ? id : (FALLBACK[id] ?? id)
 
 interface ServerLibrary { version: number; presets: Preset[] }
 // A team entry that has since become a standard step (same id) is dropped: the standard one wins.
 const fromServer = (l: ServerLibrary): Preset[] =>
   l.version === 0 ? TEAM_START : l.presets.filter((p) => !PRESETS.some((s) => s.id === p.id)).map((p) => ({ ...p, builtIn: false }))
 
+/**
+ * The default steps with the admins' edits laid over the app's versions. An edit keeps the step's id,
+ * group and numbering (sheets and the OIP step matching rely on them); edits of steps the app no
+ * longer has are ignored.
+ */
+export function withEdits(edits: Preset[]): Preset[] {
+  return PRESETS.map((p) => {
+    const e = edits.find((x) => x.id === p.id)
+    return e ? { ...e, id: p.id, group: p.group, numbered: p.numbered, builtIn: true, edited: true } : p
+  })
+}
+const defaultEdits = (l: ServerLibrary): Preset[] => l.presets.filter((p) => PRESETS.some((s) => s.id === p.id))
+
 let loading: Promise<void> | null = null
 export function loadLibrary(): Promise<void> {
-  loading ??= api<ServerLibrary>('/library')
-    .then((l) => set({ version: l.version, team: fromServer(l), loaded: true, error: '' }))
+  loading ??= Promise.all([api<ServerLibrary>('/library'), api<ServerLibrary>('/library/defaults').catch(() => ({ version: 0, presets: [] }))])
+    .then(([l, d]) => set({ version: l.version, team: fromServer(l), defaults: withEdits(defaultEdits(d)), loaded: true, error: '' }))
     .catch((e: Error) => set({ loaded: true, error: e.message }))
     .finally(() => { loading = null })
   return loading
@@ -483,11 +514,31 @@ export async function changeLibrary(change: (team: Preset[]) => Preset[], note =
   }
 }
 
+/**
+ * Admins only. Applies one change to the latest list of default-step edits and saves it (an edit
+ * removed = the app's version back). Retried on top of someone else's save, like changeLibrary.
+ */
+export async function changeDefaults(change: (edits: Preset[]) => Preset[], note = ''): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const d = await api<ServerLibrary>('/library/defaults')
+    const edits = change(defaultEdits(d))
+      .filter((p) => PRESETS.some((s) => s.id === p.id))
+      .map(({ builtIn: _b, edited: _e, ...p }) => p)
+    try {
+      const saved = await api<ServerLibrary>('/library/defaults', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: d.version, presets: edits, note }) })
+      set({ defaults: withEdits(defaultEdits(saved)) })
+      return
+    } catch (e) {
+      if (attempt >= 2 || !/changed by someone else/.test((e as Error).message)) throw e
+    }
+  }
+}
+
 /** The library for React; loads it from the server once per page. */
-export function useLibrary(): { all: Preset[]; team: Preset[]; loaded: boolean; error: string } {
+export function useLibrary(): { all: Preset[]; team: Preset[]; defaults: Preset[]; loaded: boolean; error: string } {
   const s = useSyncExternalStore((f) => { listeners.add(f); return () => listeners.delete(f) }, () => state)
   useEffect(() => { if (!state.loaded) void loadLibrary() }, [])
-  return { all: [...PRESETS, ...s.team], team: s.team, loaded: s.loaded, error: s.error }
+  return { all: [...s.defaults, ...s.team], team: s.team, defaults: s.defaults, loaded: s.loaded, error: s.error }
 }
 
 /** A name not used by another entry of the same group (standard steps included). */
@@ -576,6 +627,48 @@ export function uniqueTcIds(step: Step, taken: string[]): Step {
     return { ...c, tcId: next }
   })
   return changed ? { ...step, cases } : step
+}
+
+/** How many times each test case ID is used in the sheet (trimmed, upper case), for spotting repeats. */
+export function tcIdCounts(ids: string[]): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const raw of ids) { const id = raw.trim().toUpperCase(); if (id) m.set(id, (m.get(id) ?? 0) + 1) }
+  return m
+}
+
+/** One past the highest number of `id`'s family in `taken` (TC_REQ_002 → TC_REQ_005 if 004 is the highest); undefined if `id` has no number at the end. */
+export function freeTcId(id: string, taken: string[]): string | undefined {
+  const m = /^(.*?_)(\d+)$/.exec(id.trim())
+  if (!m) return undefined
+  const prefix = m[1]!.toUpperCase()
+  const nums = taken.map((x) => x.trim().toUpperCase()).filter((x) => x.startsWith(prefix) && /^\d+$/.test(x.slice(prefix.length))).map((x) => Number(x.slice(prefix.length)))
+  return `${m[1]}${String(Math.max(0, ...nums) + 1).padStart(Math.max(3, m[2]!.length), '0')}`
+}
+
+/**
+ * Numbers every ID family from 001 in sheet order: TC_REQ_004, TC_REQ_002, TC_REQ_002 → TC_REQ_001, 002, 003.
+ * Each family (TC_BZ_API_, TC_CL_API_, TC_REQ_ …) counts on its own; IDs without a number at the end stay.
+ */
+export function renumberTcIds(steps: Step[]): { steps: Step[]; changes: [from: string, to: string][] } {
+  const counters = new Map<string, number>()
+  const changes: [string, string][] = []
+  const out = steps.map((s) => {
+    let changed = false
+    const cases = s.cases.map((c) => {
+      const m = /^(.*?_)(\d+)$/.exec(c.tcId.trim())
+      if (!m) return c
+      const key = m[1]!.toUpperCase()
+      const n = (counters.get(key) ?? 0) + 1
+      counters.set(key, n)
+      const tcId = `${m[1]}${String(n).padStart(Math.max(3, m[2]!.length), '0')}`
+      if (tcId === c.tcId) return c
+      changes.push([c.tcId, tcId])
+      changed = true
+      return { ...c, tcId }
+    })
+    return changed ? { ...s, cases } : s
+  })
+  return { steps: out, changes }
 }
 
 /** The test case IDs of every step but `stepId`. */

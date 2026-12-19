@@ -1,9 +1,12 @@
-import type { RemoteFs } from './storage/remoteFs.ts'
+import { readIfExists, type RemoteFs } from './storage/remoteFs.ts'
 import { StorageError } from './storage/connect.ts'
 
 /**
- * Team entries of the step library (the standard steps are fixed in the app), kept in <base>/library.json.
- * Everyone using the tool sees the same list.
+ * The shared step library, kept apart in two files:
+ *  - <base>/library.json: the team's own entries (anyone on the team edits them).
+ *  - <base>/library-defaults.json: admins' edits of the default (standard) steps. A default step not in
+ *    this file is the one built into the app; removing its edit puts the app's version back.
+ * Everyone using the tool sees the same lists.
  */
 
 const GROUPS = ['Authentication', 'Source', 'Destination', 'Checks', 'Other']
@@ -73,17 +76,18 @@ export class LibraryStore {
   #cache: Library | null = null
   #lock: Promise<unknown> = Promise.resolve()
 
-  constructor(fs: RemoteFs, basePath: string, opts: { fresh?: boolean } = {}) {
+  constructor(fs: RemoteFs, basePath: string, opts: { fresh?: boolean; file?: string } = {}) {
     this.#fs = fs
-    this.#path = `${basePath}/library.json`
+    this.#path = `${basePath}/${opts.file ?? 'library.json'}`
     this.#fresh = !!opts.fresh
   }
 
   /** version 0 = never saved: the app then shows its starting team entries. */
   async get(): Promise<Library> {
     if (this.#cache && !this.#fresh) return this.#cache
-    if (!(await this.#fs.exists(this.#path))) return { version: 0, presets: [] }
-    const parsed = JSON.parse((await this.#fs.read(this.#path)).toString('utf8')) as Partial<Library>
+    const buf = await readIfExists(this.#fs, this.#path)
+    if (!buf) return { version: 0, presets: [] }
+    const parsed = JSON.parse(buf.toString('utf8')) as Partial<Library>
     const presets: LibraryEntry[] = []
     for (const p of parsed.presets ?? []) {
       try { presets.push(cleanEntry(p)) } catch { /* skip a broken entry rather than lose the library */ }

@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, MoreVertical, Plus, Trash2, ClipboardPaste } from 'lucide-react'
 import { CaseRow } from './CaseRow.tsx'
 import { PresetIcon } from './PresetIcon.tsx'
 import { DND_STEP } from './LibraryPanel.tsx'
-import { copyKey, DND_CASE } from './CaseRow.tsx'
+import { copyKey, DND_CASE, type CaseNav } from './CaseRow.tsx'
 import { AutoText, cx, IconButton } from './ui.tsx'
 import { normalizeApiUsed } from '../lib/clean.ts'
-import { apiSide, baseTcId, blankCase, caseFrom, nextTcId, presetById, sideTcId } from '../lib/library.ts'
+import { apiSide, baseTcId, blankCase, caseFrom, freeTcId, nextTcId, presetById, sideTcId, tcIdCounts } from '../lib/library.ts'
 import { STAGE, stageOf } from '../lib/stage.ts'
 import type { Evidence, Step, TestCase } from '../lib/types.ts'
 
@@ -30,7 +30,7 @@ export interface StepActions {
   move: (delta: -1 | 1) => void
 }
 
-export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, imageUses, expanded, activeCase, onActivateCase, onToggleCase, onViewImage, onLinkImage, onDragState, actions, steps, copied }: {
+export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, imageUses, expanded, activeCase, onActivateCase, onToggleCase, onViewImage, onLinkImage, onDragState, actions, steps, copied, caseNav }: {
   step: Step
   number: number | null
   isFirst: boolean
@@ -44,6 +44,8 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
   activeCase: string | null
   onActivateCase: (id: string) => void
   onToggleCase: (id: string) => void
+  /** Previous / next test case buttons inside an open test case. */
+  caseNav?: (caseId: string) => CaseNav | undefined
   onViewImage: (e: Evidence) => void
   onLinkImage: (e: Evidence) => void
   onDragState: (dragging: boolean) => void
@@ -79,7 +81,11 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
   const extras = (preset?.extras ?? [])
     .filter((x) => !step.cases.some((c) => baseTcId(c.tcId) === baseTcId(x.tcId)))
     .map((x) => ({ ...x, tcId: sideTcId(x.tcId, side) }))
-  const familyPrefix = step.presetId === 'requirement' ? 'TC_REQ_' : step.presetId === 'mapping' ? 'TC_MAP_' : step.presetId === 'job' ? 'TC_JOB_' : step.presetId === 'subloop' ? 'TC_SUB_' : ''
+  // A blank test case continues the step's own numbering (TC_CL_API_001 → TC_CL_API_002); checks have a fixed family.
+  const idCounts = useMemo(() => tcIdCounts(allTcIds), [allTcIds])
+  const repeatedOf = (id: string) => ((idCounts.get(id.trim().toUpperCase()) ?? 0) > 1 ? { suggest: freeTcId(id, allTcIds) } : undefined)
+  const lastNumbered = [...step.cases].reverse().find((c) => /_\d+$/.test(c.tcId.trim()))?.tcId.trim()
+  const familyPrefix = step.presetId === 'requirement' ? 'TC_REQ_' : step.presetId === 'mapping' ? 'TC_MAP_' : step.presetId === 'job' ? 'TC_JOB_' : step.presetId === 'subloop' ? 'TC_SUB_' : lastNumbered ? lastNumbered.replace(/\d+$/, '') : ''
 
   return (
     <section
@@ -115,7 +121,7 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
         <div className="relative" ref={menuRef}>
           <IconButton label="Step actions" onClick={() => setMenu(!menu)}><MoreVertical size={18} /></IconButton>
           {menu && (
-            <div className="absolute top-10 right-0 z-20 w-48 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
+            <div className="qa-menu absolute top-10 right-0 z-20 w-48 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
               <MenuBtn icon={<ArrowUp size={16} />} disabled={isFirst} onClick={() => { actions.move(-1); setMenu(false) }}>Move up</MenuBtn>
               <MenuBtn icon={<ArrowDown size={16} />} disabled={isLast} onClick={() => { actions.move(1); setMenu(false) }}>Move down</MenuBtn>
               <MenuBtn icon={<Copy size={16} />} onClick={() => { actions.duplicate(); setMenu(false) }}>Duplicate step</MenuBtn>
@@ -157,12 +163,14 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
           <CaseRow
             key={c.id}
             c={c}
+            repeated={repeatedOf(c.tcId)}
             images={c.evidence.map((id) => evidence.get(id)).filter((e): e is Evidence => !!e)}
             uses={imageUses}
             expanded={expanded.has(c.id)}
             active={activeCase === c.id}
             onActivate={() => onActivateCase(c.id)}
             onToggle={() => onToggleCase(c.id)}
+            nav={expanded.has(c.id) ? caseNav?.(c.id) : undefined}
             onLinkImage={onLinkImage}
             onChange={(p) => actions.updateCase(c.id, p)}
             onRemove={() => actions.removeCase(c.id)}
@@ -200,7 +208,7 @@ export function StepCard({ step, number, isFirst, isLast, allTcIds, evidence, im
         )}
         {endOver && <span className="ml-auto pr-2 text-xs text-primary">Drop here to add at the end of this step</span>}
         {addMenu && (
-          <div className="absolute bottom-11 left-2 z-20 w-96 rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
+          <div className="qa-menu-up absolute bottom-11 left-2 z-20 w-96 origin-bottom-left rounded-lg bg-white py-2 shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]">
             {extras.map((x) => (
               <button key={x.tcId} onClick={() => { actions.addCase(caseFrom(x)); setAddMenu(false) }} className="flex w-full gap-3 px-4 py-2 text-left text-sm hover:bg-hover">
                 <span className="w-28 shrink-0 font-mono text-xs leading-5 text-primary">{x.tcId}</span>

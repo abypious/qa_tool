@@ -1,4 +1,4 @@
-import type { RemoteFs } from './storage/remoteFs.ts'
+import { readIfExists, type RemoteFs } from './storage/remoteFs.ts'
 import { StorageError } from './storage/connect.ts'
 
 /**
@@ -43,9 +43,8 @@ export class SheetStore {
 
   async #readOne(id: string): Promise<Sheet | undefined> {
     if (!this.#fresh) return (await this.#all()).get(id)
-    const path = `${this.#dir(id)}/sheet.json`
-    if (!(await this.#fs.exists(path))) return undefined
-    return JSON.parse((await this.#fs.read(path)).toString('utf8')) as Sheet
+    const buf = await readIfExists(this.#fs, `${this.#dir(id)}/sheet.json`)
+    return buf ? JSON.parse(buf.toString('utf8')) as Sheet : undefined
   }
 
   #dir = (id: string) => `${this.#root}/sheets/${id}`
@@ -54,8 +53,13 @@ export class SheetStore {
     if (this.#cache && !this.#fresh) return this.#cache
     this.#loading ??= (async () => {
       const dir = `${this.#root}/sheets`
-      if (!(await this.#fs.exists(dir))) await this.#fs.mkdirp(dir)
-      const ids = (await this.#fs.list(dir)).filter((e) => e.isDir && ID.test(e.name)).map((e) => e.name)
+      // Listed straight away (a round trip less); only a missing folder is created.
+      const entries = await this.#fs.list(dir).catch(async (err: unknown) => {
+        if (await this.#fs.exists(dir)) throw err
+        await this.#fs.mkdirp(dir)
+        return []
+      })
+      const ids = entries.filter((e) => e.isDir && ID.test(e.name)).map((e) => e.name)
       const map = new Map<string, Sheet>()
       // Up to 16 reads in flight on the one SFTP connection (a new one starts as soon as one finishes).
       let next = 0
@@ -114,42 +118,62 @@ export class SheetStore {
   put(sheet: Sheet): Promise<{ updatedAt: string; created: boolean }> {
     return this.#locked(sheet.id, async () => {
       const before = await this.#readOne(sheet.id)
-      const dir = this.#dir(sheet.id)
-      if (!before) await this.#fs.mkdirp(`${dir}/images`)
-
-      const known = new Map((before?.evidence ?? []).map((e) => [e.id, e]))
-      const evidence: Evidence[] = []
-      for (const e of sheet.evidence) {
-        const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(e.dataUrl ?? '')
-        if (m) {
-          const file = `${e.id.replace(/[^\w-]/g, '')}.${m[1] === 'jpeg' ? 'jpg' : 'png'}`
-          await this.#fs.writeReplace(`${dir}/images/${file}`, Buffer.from(m[2]!, 'base64'))
-          evidence.push({ ...e, dataUrl: '', file })
-        } else if (known.has(e.id)) {
-          evidence.push({ ...e, dataUrl: '', file: known.get(e.id)!.file })
-        } else if (e.file && IMAGE_FILE.test(e.file) && (await this.#fs.exists(`${dir}/images/${e.file}`))) {
-          evidence.push({ ...e, dataUrl: '' }) // uploaded on its own just before (putImage)
-        } else {
-          throw new StorageError('IO', `Screenshot "${e.name}" arrived without its image. Paste it again.`)
-        }
+      if (before) return this.#write(sheet, before)
+      // A new sheet whose first save fails leaves no folder behind (its screenshots are sent again on the next try).
+      try {
+        return await this.#write(sheet, undefined)
+      } catch (err) {
+        await this.#fs.rmdirAll(this.#dir(sheet.id)).catch(() => undefined)
+        throw err
       }
-      const saved: Sheet = { ...sheet, evidence }
-      await this.#fs.writeReplace(`${dir}/sheet.json`, JSON.stringify(saved, null, 1))
-      if (this.#cache) this.#cache.set(sheet.id, saved)
-
-      // Screenshots removed from the sheet: delete their files (best effort).
-      const keep = new Set(evidence.map((e) => e.id))
-      for (const [id, e] of known) {
-        if (!keep.has(id) && e.file) await this.#fs.remove(`${dir}/images/${e.file}`).catch((err: unknown) => console.warn(`[sheets] could not delete ${e.file}`, err))
-      }
-      return { updatedAt: saved.updatedAt, created: !before }
     })
   }
 
+  async #write(sheet: Sheet, before: Sheet | undefined): Promise<{ updatedAt: string; created: boolean }> {
+    const dir = this.#dir(sheet.id)
+    if (!before) await this.#fs.mkdirp(`${dir}/images`)
+
+    const known = new Map((before?.evidence ?? []).map((e) => [e.id, e]))
+    const evidence: Evidence[] = []
+    for (const e of sheet.evidence) {
+      const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(e.dataUrl ?? '')
+      if (m) {
+        const file = `${e.id.replace(/[^\w-]/g, '')}.${m[1] === 'jpeg' ? 'jpg' : 'png'}`
+        await this.#fs.writeReplace(`${dir}/images/${file}`, Buffer.from(m[2]!, 'base64'))
+        evidence.push({ ...e, dataUrl: '', file })
+      } else if (known.has(e.id)) {
+        evidence.push({ ...e, dataUrl: '', file: known.get(e.id)!.file })
+      } else if (e.file && IMAGE_FILE.test(e.file) && (await this.#fs.exists(`${dir}/images/${e.file}`))) {
+        evidence.push({ ...e, dataUrl: '' }) // uploaded on its own just before (putImage)
+      } else {
+        throw new StorageError('IO', `Screenshot "${e.name}" arrived without its image. Paste it again.`)
+      }
+    }
+    const saved: Sheet = { ...sheet, evidence }
+    await this.#fs.writeReplace(`${dir}/sheet.json`, JSON.stringify(saved, null, 1))
+    if (this.#cache) this.#cache.set(sheet.id, saved)
+
+    // Screenshots removed from the sheet: delete their files (best effort).
+    const keep = new Set(evidence.map((e) => e.id))
+    for (const [id, e] of known) {
+      if (!keep.has(id) && e.file) await this.#fs.remove(`${dir}/images/${e.file}`).catch((err: unknown) => console.warn(`[sheets] could not delete ${e.file}`, err))
+    }
+    return { updatedAt: saved.updatedAt, created: !before }
+  }
+
+  /**
+   * Deletes the sheet: sheet.json first (from then on it is gone from every list, even if the rest fails),
+   * then its screenshots, then the folders; a folder that can't be removed is logged, not reported as a failure.
+   */
   remove(id: string): Promise<void> {
     return this.#locked(id, async () => {
-      await this.#fs.rmdirAll(this.#dir(id))
+      const dir = this.#dir(id)
+      if (await this.#fs.exists(`${dir}/sheet.json`)) await this.#fs.remove(`${dir}/sheet.json`)
       this.#cache?.delete(id)
+      if (await this.#fs.exists(`${dir}/images`)) {
+        for (const f of await this.#fs.list(`${dir}/images`)) if (!f.isDir) await this.#fs.remove(`${dir}/images/${f.name}`)
+      }
+      await this.#fs.rmdirAll(dir).catch((err: unknown) => console.warn(`[sheets] ${id}: files deleted, the empty folder stays (${(err as Error).message})`))
     })
   }
 

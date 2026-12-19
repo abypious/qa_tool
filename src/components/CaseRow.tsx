@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, Copy, CopyPlus, EyeOff, GripVertical, ImagePlus, Image as ImageIcon, Link2, MoreVertical, MoveRight, ShieldAlert, Trash2, X } from 'lucide-react'
-import { AutoText, cx, Field, IconButton, Skeleton, STATUS_STYLE } from './ui.tsx'
+import { AlertTriangle, ArrowLeft, ArrowRight, ChevronRight, Copy, CopyPlus, EyeOff, GripVertical, ImagePlus, Image as ImageIcon, Link2, MoreVertical, MoveRight, ShieldAlert, Trash2, X } from 'lucide-react'
+import { AutoText, Collapse, cx, Field, IconButton, Skeleton, STATUS_STYLE } from './ui.tsx'
 import { imagesFrom } from '../lib/images.ts'
 import { hasSecrets, maskSecrets } from '../lib/mask.ts'
 import { STATUSES, TEST_TYPES, type Evidence, type Status, type TestCase } from '../lib/types.ts'
@@ -21,8 +21,20 @@ export interface CaseMoves {
   onMoveTo: (stepId: string) => void
 }
 
-export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggle, onChange, onRemove, onAddImages, onRemoveImage, onMaskImage, onViewImage, onLinkImage, moves }: {
+/** The test cases before and after this one in the sheet (across steps), for the buttons at the bottom. */
+export interface CaseNav {
+  prev?: { label: string; go: () => void }
+  next?: { label: string; go: () => void }
+  /** "4 of 12" */
+  position: string
+}
+
+/** This case's ID is also used by another test case in the sheet; `suggest` is the next free one. */
+export interface RepeatedId { suggest?: string }
+
+export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggle, onChange, onRemove, onAddImages, onRemoveImage, onMaskImage, onViewImage, onLinkImage, moves, nav, repeated }: {
   c: TestCase
+  repeated?: RepeatedId
   images: Evidence[]
   /** How many test cases use each screenshot. */
   uses: Map<string, number>
@@ -39,6 +51,7 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
   onMaskImage: (e: Evidence) => void
   onViewImage: (e: Evidence) => void
   moves: CaseMoves
+  nav?: CaseNav
 }) {
   const [over, setOver] = useState(false)
   const [dropOver, setDropOver] = useState(false)
@@ -83,7 +96,7 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
           <ChevronRight size={16} className={cx('transition-transform', expanded && 'rotate-90')} />
         </IconButton>
         <button onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-          <span className="w-32 shrink-0 truncate font-mono text-xs text-primary">{c.tcId || '(no ID)'}</span>
+          <span className={cx('flex w-32 shrink-0 items-center gap-1 truncate font-mono text-xs', repeated ? 'text-fail' : 'text-primary')} title={repeated ? 'This ID is used by another test case too' : undefined}>{repeated && <AlertTriangle size={12} className="shrink-0" aria-label="Repeated ID" />}{c.tcId || '(no ID)'}</span>
           <span className="truncate text-sm text-ink">{summary || <i className="text-faint">Not written yet</i>}</span>
         </button>
         <span className="hidden shrink-0 rounded-md bg-pill px-1.5 py-0.5 text-[11px] text-muted md:inline">{c.testType}</span>
@@ -108,7 +121,7 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
         <div className="relative">
           <IconButton label="More" className="h-7 w-7" onClick={(e) => { e.stopPropagation(); setMenuUp(window.innerHeight - e.currentTarget.getBoundingClientRect().bottom < 340); setMenu(menu ? null : 'main') }}><MoreVertical size={16} /></IconButton>
           {menu && (
-            <div className={cx('absolute right-0 z-30 max-h-80 w-60 overflow-auto rounded-lg bg-white py-1.5 text-sm shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]', menuUp ? 'bottom-8' : 'top-8')} onClick={(e) => e.stopPropagation()}>
+            <div className={cx('absolute right-0 z-30 max-h-80 w-60 overflow-auto rounded-lg bg-white py-1.5 text-sm shadow-[0_2px_6px_2px_rgba(0,0,0,.15)]', menuUp ? 'qa-menu-up bottom-8' : 'qa-menu top-8')} onClick={(e) => e.stopPropagation()}>
               {menu === 'main' ? (
                 <>
                   <CaseMenuBtn icon={<Copy size={16} />} onClick={() => { moves.onCopy(); setMenu(null) }}>Copy test case</CaseMenuBtn>
@@ -130,22 +143,28 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
         </div>
       </div>
 
-      {expanded && (
-        <div className="space-y-4 px-6 pt-2 pb-5 md:pl-12">
+      <Collapse open={expanded}>
+        <div className="space-y-3 px-6 pt-1 pb-0 md:pl-12">
           <div className="grid gap-3 md:grid-cols-[10rem_9rem_1fr]">
             <Field label="Test case ID">
-              <input value={c.tcId} onChange={(e) => onChange({ tcId: e.target.value })} className="h-9 w-full rounded-lg border border-line bg-white px-2 font-mono text-xs focus:border-primary focus:outline-none" />
+              <input value={c.tcId} onChange={(e) => onChange({ tcId: e.target.value })} aria-invalid={!!repeated} className={cx('h-9 w-full rounded-lg border bg-white px-2 font-mono text-xs focus:outline-none', repeated ? 'border-fail focus:border-fail' : 'border-line focus:border-primary')} />
+              {repeated && (
+                <div className="mt-1 text-xs text-fail" role="alert">
+                  Already used in this sheet.
+                  {repeated.suggest && <> <button type="button" onClick={() => onChange({ tcId: repeated.suggest })} className="font-medium text-primary hover:underline">Use {repeated.suggest}</button></>}
+                </div>
+              )}
             </Field>
             <Field label="Test type">
               <select value={c.testType} onChange={(e) => onChange({ testType: e.target.value as TestCase['testType'] })} className="h-9 w-full rounded-lg border border-line bg-white px-2 text-sm">
                 {TEST_TYPES.map((t) => <option key={t}>{t}</option>)}
               </select>
             </Field>
-            <div />
+            <Field label="Remarks"><AutoText value={c.remarks} maxHeight={120} onChange={(e) => onChange({ remarks: e.target.value })} /></Field>
           </div>
           <div className="grid gap-3 md:grid-cols-2">
-            <Field label="Input"><AutoText value={c.input} maxHeight={560} onChange={(e) => onChange({ input: e.target.value })} className="min-h-32" /></Field>
-            <Field label="Expected output"><AutoText value={c.expected} maxHeight={560} onChange={(e) => onChange({ expected: e.target.value })} className="min-h-32" /></Field>
+            <Field label="Input"><AutoText value={c.input} maxHeight={220} onChange={(e) => onChange({ input: e.target.value })} className="min-h-20" /></Field>
+            <Field label="Expected output"><AutoText value={c.expected} maxHeight={220} onChange={(e) => onChange({ expected: e.target.value })} className="min-h-20" /></Field>
           </div>
           <Field
             label="Actual output"
@@ -156,16 +175,15 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
               </span>
             ) : 'Paste the response / log. Tokens and passwords are masked automatically.'}
           >
-            <AutoText value={c.actual} onChange={(e) => onChange({ actual: e.target.value })} onBlur={() => hasSecrets(c.actual) && onChange({ actual: maskSecrets(c.actual) })} maxHeight={720} className="min-h-48 font-mono text-xs" />
+            <AutoText value={c.actual} onChange={(e) => onChange({ actual: e.target.value })} onBlur={() => hasSecrets(c.actual) && onChange({ actual: maskSecrets(c.actual) })} maxHeight={300} className="min-h-24 font-mono text-xs" />
           </Field>
-          <Field label="Remarks"><AutoText value={c.remarks} onChange={(e) => onChange({ remarks: e.target.value })} className="min-h-16" /></Field>
 
           {/* Evidence */}
           <div>
-            <span className="mb-1 block text-xs font-medium text-muted">Screenshots (exported to their own sheet)</span>
+            <span className="mb-1 block text-xs font-medium text-muted">Screenshots (exported to their own sheet; secrets are hidden before attaching)</span>
             <div className="flex flex-wrap gap-2">
               {images.map((img) => (
-                <div key={img.id} className="group relative h-32 w-48 overflow-hidden rounded-lg border border-line bg-white">
+                <div key={img.id} className="group relative h-20 w-32 overflow-hidden rounded-lg border border-line bg-white">
                   {img.dataUrl
                     ? <button onClick={() => onViewImage(img)} className="h-full w-full"><img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover object-top" /></button>
                     : <Skeleton className="h-full w-full rounded-none" />}
@@ -188,19 +206,31 @@ export function CaseRow({ c, images, uses, expanded, active, onActivate, onToggl
                 onDrop={(e) => { e.preventDefault(); setOver(false); onAddImages(imagesFrom(e.dataTransfer)) }}
                 onClick={() => fileRef.current?.click()}
                 onKeyDown={(e) => e.key === 'Enter' && fileRef.current?.click()}
-                className={cx('flex h-32 w-56 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed text-center text-xs text-muted focus:border-primary focus:outline-none', over ? 'border-primary bg-primary-soft/40' : 'border-line hover:bg-hover')}
+                title="Secrets are hidden before attaching" className={cx('flex h-20 w-56 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-dashed text-center text-xs text-muted focus:border-primary focus:outline-none', over ? 'border-primary bg-primary-soft/40' : 'border-line hover:bg-hover')}
               >
-                <ImagePlus size={20} className="text-primary" />
-                <span><b>Ctrl+V</b> to paste a screenshot{active ? ' here' : ''}<br />or drop / click to choose<br /><span className="text-faint">secrets are hidden before attaching</span></span>
+                <ImagePlus size={18} className="text-primary" />
+                <span><b>Ctrl+V</b> to paste a screenshot{active ? ' here' : ''}<br />or drop / click to choose</span>
               </div>
               <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { onAddImages([...(e.target.files ?? [])]); e.target.value = '' }} />
             </div>
           </div>
-          <div className="flex justify-end">
-            <button onClick={onRemove} className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-fail hover:bg-fail-soft"><Trash2 size={14} /> Remove test case</button>
+          {/* Bottom row: previous / next test case, then (set apart) remove. */}
+          <div className="sticky bottom-0 z-10 -mx-6 flex flex-wrap items-center gap-x-10 gap-y-2 border-t border-line bg-[#fafbfd]/95 px-6 py-2.5 backdrop-blur md:-ml-12 md:pl-12">
+            {nav && (
+              <nav aria-label="Go to another test case" className="flex min-w-0 flex-1 items-center gap-2">
+                <button disabled={!nav.prev} onClick={nav.prev?.go} title={nav.prev ? `Open ${nav.prev.label}` : 'This is the first test case'} className="flex min-w-0 items-center gap-1.5 rounded-full border border-primary/30 bg-primary-soft px-3 py-1.5 text-sm font-medium text-[#001d35] hover:border-primary disabled:border-line disabled:bg-pill disabled:font-normal disabled:text-faint">
+                  <ArrowLeft size={16} className="shrink-0" /> <span className="shrink-0">Previous</span>{nav.prev && <span className="hidden min-w-0 truncate font-normal xl:inline">{nav.prev.label}</span>}
+                </button>
+                <span className="shrink-0 rounded-full bg-pill px-2.5 py-1 text-xs text-muted">Test case {nav.position}</span>
+                <button disabled={!nav.next} onClick={nav.next?.go} title={nav.next ? `Open ${nav.next.label}` : 'This is the last test case'} className="flex min-w-0 items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:opacity-90 disabled:bg-pill disabled:font-normal disabled:text-faint disabled:shadow-none">
+                  <span className="shrink-0">Next</span>{nav.next && <span className="hidden min-w-0 truncate font-normal opacity-90 xl:inline">{nav.next.label}</span>} <ArrowRight size={16} className="shrink-0" />
+                </button>
+              </nav>
+            )}
+            <button onClick={onRemove} className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full border border-fail/30 bg-fail-soft px-3 py-1.5 text-sm text-fail hover:border-fail"><Trash2 size={15} /> Remove test case</button>
           </div>
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

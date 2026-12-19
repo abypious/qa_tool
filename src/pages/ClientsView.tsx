@@ -1,3 +1,4 @@
+import { Pager, usePaged } from '../components/Pager.tsx'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { ChevronDown, Download, Plus, Search, X } from 'lucide-react'
 import { Button, cx, Dialog, Field, inputCls, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
@@ -84,6 +85,7 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
     if (k === 'interfaces') return r.mapped.length
     return r.sheets
   })
+  const paged = usePaged('clients', shown, [tab, status, priority, person, needle, sort])
 
   const listed = rows.filter((r) => r.g !== 'unlisted')
   const mine = rows.filter((r) => r.g === 'mine')
@@ -112,6 +114,7 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
   }
 
   return (
+    <div className="flex min-h-0 flex-1 flex-col">
     <div className="min-h-0 flex-1 overflow-auto px-8 py-6">
       <div className="flex items-end gap-4">
         <div>
@@ -162,7 +165,7 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
       </div>
 
       {/* Table */}
-      <table className="mt-4 w-full table-fixed text-left text-sm">
+      <table ref={paged.anchor} className="mt-4 w-full table-fixed text-left text-sm">
         <thead>
           <tr className="border-b border-line">
             <SortTh label="Client" k="client" sort={sort} onSort={onSort} className="px-3 py-2.5" />
@@ -175,8 +178,8 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
             <th className="w-20" />
           </tr>
         </thead>
-        <tbody>
-          {shown.map((r) => {
+        <tbody key={paged.pageKey}>
+          {paged.rows.map((r) => {
             const isOpen = open.has(r.name.toLowerCase())
             const toggle = () => setOpen((s) => { const n = new Set(s); const k = r.name.toLowerCase(); if (n.has(k)) n.delete(k); else n.add(k); return n })
             return [
@@ -238,7 +241,7 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
         </tbody>
       </table>
       {!shown.length && <p className="p-8 text-center text-muted">No clients match.</p>}
-      <p className="mt-3 text-xs text-faint">{shown.length} of {rows.length} clients shown</p>
+      {shown.length < rows.length && <p className="mt-3 text-xs text-faint">{shown.length} of {rows.length} clients match the filters</p>}
 
       {editing && (
         <ClientDialog
@@ -250,6 +253,8 @@ export function ClientsView({ onOpenSheets }: { onOpenSheets: (client: string) =
           onSave={async (next) => { if (await save(next)) setEditing(null) }}
         />
       )}
+    </div>
+    <Pager {...paged.pager} noun="client" footer className="rounded-b-3xl px-8" />
     </div>
   )
 }

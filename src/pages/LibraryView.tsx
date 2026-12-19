@@ -1,21 +1,23 @@
 import { useMemo, useState } from 'react'
-import { AlertCircle, ArrowDown, ArrowUp, Copy, Loader2, Lock, Pencil, Plus, Search, Trash2, UserRound, X } from 'lucide-react'
-import { API_LABELS, changeLibrary, GROUPS, nameTaken, nextTcId, useLibrary, type ApiLabel, type CaseTemplate, type Preset, type PresetGroup } from '../lib/library.ts'
+import { AlertCircle, ArrowDown, ArrowUp, Copy, Loader2, Lock, Pencil, Plus, RotateCcw, Search, Trash2, UserRound, X } from 'lucide-react'
+import { API_LABELS, changeDefaults, changeLibrary, GROUPS, nameTaken, nextTcId, PRESETS, useLibrary, type ApiLabel, type CaseTemplate, type Preset, type PresetGroup } from '../lib/library.ts'
 import { TEST_TYPES, uid, type TestType } from '../lib/types.ts'
-import { myName, useOwnerNames } from '../lib/auth.ts'
+import { myName, useMe, useOwnerNames } from '../lib/auth.ts'
 import { PresetIcon } from '../components/PresetIcon.tsx'
 import { AutoText, Button, cx, Dialog, Field, IconButton, inputCls, OwnerSelect, Toast } from '../components/ui.tsx'
 
 /**
- * The step library. Standard steps are fixed for everyone; the team adds its own entries (with their
- * test cases and an owner) here, and they are shared through the server.
+ * The step library, in two parts kept apart: the default steps (built into the app; admins edit them)
+ * and the team's own entries (with their test cases and an owner). Both are shared through the server.
  */
 export function LibraryView() {
-  const { all, loaded, error } = useLibrary()
+  const { all, defaults, team, loaded, error } = useLibrary()
+  const admin = useMe()?.role === 'admin'
   const [q, setQ] = useState('')
   const [owner, setOwner] = useState('')
   const [editing, setEditing] = useState<{ preset?: Preset; copyOf?: Preset } | null>(null)
   const [removing, setRemoving] = useState<Preset | null>(null)
+  const [resetting, setResetting] = useState<Preset | null>(null)
   const [toast, setToast] = useState('')
 
   const ownerNames = useOwnerNames()
@@ -32,8 +34,7 @@ export function LibraryView() {
         <div className="min-w-0 flex-1">
           <h1 className="text-[26px]">Step library</h1>
           <p className="mt-1 max-w-3xl text-muted">
-            The blocks you drag into a QA sheet, with the test cases each one adds. <Lock size={13} className="inline align-[-2px]" /> Standard steps are the same for everyone and can’t be changed.
-            Add your own steps for the team; you can edit them any time.
+            The blocks you drag into a QA sheet, with the test cases each one adds.
           </p>
         </div>
         <Button variant="primary" icon={<Plus size={18} />} onClick={() => setEditing({})}>Add step</Button>
@@ -47,7 +48,7 @@ export function LibraryView() {
         </div>
         <select className="h-10 w-56 rounded-lg border border-line bg-white px-3 text-sm focus:border-primary focus:outline-none" value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Owner">
           <option value="">All owners</option>
-          <option value="standard">Standard steps</option>
+          <option value="standard">Default steps</option>
           {owners.map((o) => <option key={o}>{o}</option>)}
         </select>
         {!loaded && <span className="flex items-center gap-1.5 text-sm text-muted"><Loader2 size={14} className="animate-spin" /> Loading team steps…</span>}
@@ -56,24 +57,41 @@ export function LibraryView() {
         <div className="mt-3 flex items-center gap-2 rounded-xl bg-fail-soft px-4 py-2.5 text-sm text-fail"><AlertCircle size={16} /> Team steps could not be loaded: {error}</div>
       )}
 
-      {GROUPS.map((g) => {
-        const items = all.filter((p) => p.group === g && match(p))
-        if (!items.length) return null
+      {([
+        { key: 'defaults', title: 'Default library', list: defaults, note: admin ? '' : 'Only admins can change these' },
+        { key: 'team', title: 'Team library', list: team, note: '' },
+      ] as const).map((part) => {
+        const shown = part.list.filter(match)
+        if (!shown.length) return null
         return (
-          <section key={g} className="mt-6">
-            <h2 className="mb-2 text-sm font-medium text-muted">{g}</h2>
-            <div className="grid gap-3 xl:grid-cols-2">
-              {items.map((p) => (
-                <PresetCard
-                  key={p.id}
-                  p={p}
-                  onEdit={() => setEditing({ preset: p })}
-                  onCopy={() => setEditing({ copyOf: p })}
-                  onRemove={() => setRemoving(p)}
-                />
-              ))}
+          <div key={part.key} className="mt-6">
+            <div className="flex items-baseline gap-3 border-b border-line pb-2">
+              <h2 className="text-lg">{part.title}</h2>
+              <span className="text-xs text-faint">{shown.length} step{shown.length === 1 ? '' : 's'}{part.note ? ` · ${part.note}` : ''}</span>
             </div>
-          </section>
+            {GROUPS.map((g) => {
+              const items = shown.filter((p) => p.group === g)
+              if (!items.length) return null
+              return (
+                <section key={g} className="mt-4">
+                  <h3 className="mb-2 text-sm font-medium text-muted">{g}</h3>
+                  <div className="grid gap-3 xl:grid-cols-2">
+                    {items.map((p) => (
+                      <PresetCard
+                        key={p.id}
+                        p={p}
+                        canEdit={!p.builtIn || admin}
+                        onEdit={() => setEditing({ preset: p })}
+                        onCopy={() => setEditing({ copyOf: p })}
+                        onRemove={() => setRemoving(p)}
+                        onReset={() => setResetting(p)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )
+            })}
+          </div>
         )
       })}
       {loaded && !all.some(match) && <p className="mt-10 text-center text-muted">No steps match.</p>}
@@ -86,13 +104,14 @@ export function LibraryView() {
           onSaved={(name, isNew) => { setEditing(null); setToast(isNew ? `“${name}” added to the library` : `“${name}” saved`) }}
         />
       )}
+      {resetting && <ResetDialog p={resetting} onClose={() => setResetting(null)} onDone={() => { setToast(`“${resetting.name}” is back to the app’s version`); setResetting(null) }} />}
       {removing && <RemoveDialog p={removing} onClose={() => setRemoving(null)} onRemoved={() => { setToast(`“${removing.name}” removed from the library`); setRemoving(null) }} />}
       {toast && <Toast onClose={() => setToast('')}>{toast}</Toast>}
     </div>
   )
 }
 
-function PresetCard({ p, onEdit, onCopy, onRemove }: { p: Preset; onEdit: () => void; onCopy: () => void; onRemove: () => void }) {
+function PresetCard({ p, canEdit, onEdit, onCopy, onRemove, onReset }: { p: Preset; canEdit: boolean; onEdit: () => void; onCopy: () => void; onRemove: () => void; onReset: () => void }) {
   return (
     <div className="group rounded-2xl border border-line p-4">
       <div className="flex items-start gap-3">
@@ -102,7 +121,10 @@ function PresetCard({ p, onEdit, onCopy, onRemove }: { p: Preset; onEdit: () => 
           <div className="text-xs text-muted">{p.description}</div>
           <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
             {p.builtIn ? (
-              <span className="flex items-center gap-1 rounded-full bg-pill px-2 py-0.5 text-muted"><Lock size={11} /> Standard</span>
+              <>
+                <span className="flex items-center gap-1 rounded-full bg-pill px-2 py-0.5 text-muted"><Lock size={11} /> Default</span>
+                {p.edited && <span className="rounded-full bg-part-soft px-2 py-0.5 text-part" title={p.updatedAt ? `Changed ${new Date(p.updatedAt).toLocaleString()}` : undefined}>Changed by {p.owner || 'an admin'}</span>}
+              </>
             ) : (
               <span className="flex items-center gap-1 rounded-full bg-[#e8f0fe] px-2 py-0.5 text-[#1967d2]" title="Owner"><UserRound size={11} /> {p.owner || 'No owner'}</span>
             )}
@@ -110,7 +132,8 @@ function PresetCard({ p, onEdit, onCopy, onRemove }: { p: Preset; onEdit: () => 
           </div>
         </div>
         <div className="flex shrink-0 items-center">
-          {!p.builtIn && <IconButton label={`Edit ${p.name}`} title="Edit" onClick={onEdit}><Pencil size={16} /></IconButton>}
+          {canEdit && <IconButton label={`Edit ${p.name}`} title="Edit" onClick={onEdit}><Pencil size={16} /></IconButton>}
+          {canEdit && p.edited && <IconButton label={`Put back the app’s version of ${p.name}`} title="Put back the app’s version" onClick={onReset}><RotateCcw size={16} /></IconButton>}
           <IconButton label={`Copy ${p.name} as a new step`} title="Copy as a new step" onClick={onCopy}><Copy size={16} /></IconButton>
           {!p.builtIn && <IconButton label={`Remove ${p.name}`} title="Remove from the library" onClick={onRemove}><Trash2 size={16} /></IconButton>}
         </div>
@@ -142,10 +165,12 @@ const prefixOf = (tcId: string) => tcId.replace(/\d+$/, '')
 
 function PresetEditor({ preset, copyOf, onClose, onSaved }: { preset?: Preset; copyOf?: Preset; onClose: () => void; onSaved: (name: string, isNew: boolean) => void }) {
   const from = preset ?? copyOf
+  /** Editing a default step: id and group stay, there is no owner, and the edit is saved apart from the team entries. */
+  const isDefault = !!preset?.builtIn
   const [name, setName] = useState(preset?.name ?? (copyOf ? `${copyOf.name} (copy)` : ''))
   const [title, setTitle] = useState(from?.title ?? '')
   const [group, setGroup] = useState<PresetGroup>(from?.group ?? 'Source')
-  const [owner, setOwner] = useState(preset?.owner || myName())
+  const [owner, setOwner] = useState(isDefault ? myName() : preset?.owner || myName())
   const [description, setDescription] = useState(from?.description ?? '')
   const [apiLabel, setApiLabel] = useState<ApiLabel>(from?.apiLabel ?? 'API URL')
   const [apiDefault, setApiDefault] = useState(from?.apiDefault ?? '')
@@ -194,8 +219,10 @@ function PresetEditor({ preset, copyOf, onClose, onSaved }: { preset?: Preset; c
       owner,
       updatedAt: new Date().toISOString(),
     }
+    const put = (list: Preset[]) => (list.some((p) => p.id === next.id) ? list.map((p) => (p.id === next.id ? next : p)) : [...list, next])
     try {
-      await changeLibrary((team) => (team.some((p) => p.id === next.id) ? team.map((p) => (p.id === next.id ? next : p)) : [...team, next]), `${preset ? 'edited' : 'added'} step “${next.name}”`)
+      if (isDefault) await changeDefaults(put, `edited default step “${next.name}”`)
+      else await changeLibrary(put, `${preset ? 'edited' : 'added'} step “${next.name}”`)
       onSaved(next.name, !preset)
     } catch (e) {
       setErr((e as Error).message)
@@ -206,7 +233,7 @@ function PresetEditor({ preset, copyOf, onClose, onSaved }: { preset?: Preset; c
   return (
     <Dialog
       wide
-      title={preset ? `Edit “${preset.name}”` : copyOf ? `New step from “${copyOf.name}”` : 'Add a step to the library'}
+      title={preset ? `Edit${isDefault ? ' default step' : ''} “${preset.name}”` : copyOf ? `New step from “${copyOf.name}”` : 'Add a step to the library'}
       onClose={onClose}
       footer={
         <>
@@ -223,11 +250,11 @@ function PresetEditor({ preset, copyOf, onClose, onSaved }: { preset?: Preset; c
           <Field label="Name"><input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Get API (SAP)" autoFocus /></Field>
           <Field label="Step label" hint="Written in the STEP NO column"><input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. GET_API" /></Field>
           <Field label="Group">
-            <select className={inputCls} value={group} onChange={(e) => setGroup(e.target.value as PresetGroup)}>
+            <select className={inputCls} value={group} disabled={isDefault} onChange={(e) => setGroup(e.target.value as PresetGroup)}>
               {GROUPS.map((g) => <option key={g}>{g}</option>)}
             </select>
           </Field>
-          <Field label="Owner"><OwnerSelect value={owner} onChange={setOwner} /></Field>
+          {isDefault ? <Field label="Changed by"><input className={inputCls} value={owner} disabled /></Field> : <Field label="Owner"><OwnerSelect value={owner} onChange={setOwner} /></Field>}
         </div>
         <div className="grid grid-cols-[minmax(0,2fr)_12rem_minmax(0,2fr)] gap-3">
           <Field label="Description"><input className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this step does" /></Field>
@@ -276,6 +303,39 @@ function PresetEditor({ preset, copyOf, onClose, onSaved }: { preset?: Preset; c
           </ul>
         )}
       </div>
+    </Dialog>
+  )
+}
+
+function ResetDialog({ p, onClose, onDone }: { p: Preset; onClose: () => void; onDone: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const original = PRESETS.find((x) => x.id === p.id)
+  async function reset() {
+    setBusy(true)
+    try {
+      await changeDefaults((edits) => edits.filter((x) => x.id !== p.id), `put back default step “${original?.name ?? p.name}”`)
+      onDone()
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={`Put back the app’s version of “${p.name}”?`}
+      onClose={onClose}
+      footer={
+        <>
+          {err && <span className="mr-auto text-sm text-fail">{err}</span>}
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={busy} onClick={reset} icon={<RotateCcw size={16} />}>{busy ? 'Putting back…' : 'Put back'}</Button>
+        </>
+      }
+    >
+      <p className="text-sm text-muted">
+        The changes made to this default step are dropped for everyone{original && original.name !== p.name ? `, and it is called “${original.name}” again` : ''}. QA sheets that already use it keep their test cases.
+      </p>
     </Dialog>
   )
 }

@@ -42,6 +42,10 @@ export interface RemoteFs {
   close(): Promise<void>
 }
 
+/** Quiet for this long: check the connection still answers before using it. */
+const IDLE_CHECK_MS = 20_000
+const PING_TIMEOUT_MS = 4_000
+
 const TRANSIENT = /ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|EHOSTUNREACH|ENOTCONN|Timed out|No SFTP connection|not connected|connection lost|socket|closed/i
 const NOT_FOUND = /No such file|ENOENT|does not exist|not found/i
 
@@ -80,6 +84,7 @@ export class SftpFs implements RemoteFs {
     if (this.#client) return this.#client
     this.#connecting ??= connectSftp(this.#cfg, { timeoutMs: this.#opts.timeoutMs }).then((c) => {
       this.#client = c
+      this.#lastOk = Date.now()
       c.on('close', () => { this.#client = null })
       c.on('error', (e: Error) => { this.#opts.log('connection error', e); this.#client = null })
       return c
@@ -87,13 +92,38 @@ export class SftpFs implements RemoteFs {
     return this.#connecting
   }
 
+  /** When the connection last answered. */
+  #lastOk = 0
+  #checking: Promise<void> | null = null
+
+  /**
+   * After a quiet spell the connection may be dead without anyone being told (Vercel freezes the function
+   * between requests; networks drop idle links). An operation on it would hang until opTimeoutMs (30 s).
+   * A one-round-trip check, given a few seconds, finds out first; a dead link is replaced at once.
+   */
+  async #checkIdle(): Promise<void> {
+    const c = this.#client
+    if (!c || Date.now() - this.#lastOk < IDLE_CHECK_MS) return
+    this.#checking ??= withTimeout(c.realPath('.'), PING_TIMEOUT_MS, 'connection check')
+      .then(() => { this.#lastOk = Date.now() })
+      .catch(async () => {
+        this.#opts.log('connection was idle and no longer answers; reconnecting')
+        if (this.#client === c) this.#client = null
+        await c.end().catch(() => undefined)
+      })
+      .finally(() => { this.#checking = null })
+    return this.#checking
+  }
+
   /** Runs an operation with reconnect + retry on transient errors. */
   async #run<T>(what: string, op: (c: SftpClient) => Promise<T>): Promise<T> {
     let lastErr: unknown
+    await this.#checkIdle()
     for (let attempt = 0; attempt <= this.#opts.retries; attempt++) {
       try {
         // A dropped connection can leave an operation waiting forever: give up after opTimeoutMs, reconnect, retry.
         const result = await withTimeout(op(await this.#conn()), this.#opts.opTimeoutMs, what)
+        this.#lastOk = Date.now()
         this.#healthy = true
         return result
       } catch (err) {
@@ -153,7 +183,10 @@ export class SftpFs implements RemoteFs {
   }
 
   read(path: string) {
-    return this.#run(`read ${path}`, async (c) => (await c.get(path)) as Buffer)
+    return this.#run(`read ${path}`, (c) => readPipelined(c, path).catch((err: unknown) => {
+      if (err instanceof PipelineUnavailable) return c.get(path) as Promise<Buffer>
+      throw err
+    }))
   }
 
   async writeNew(path: string, data: Buffer | string) {
@@ -186,10 +219,96 @@ export class SftpFs implements RemoteFs {
   }
 }
 
+/**
+ * A file's content, or null if it is not there: one read instead of "exists?" then "read" (a round trip
+ * less). Only when the read fails is existence checked, so a real read error is still reported.
+ */
+export async function readIfExists(fs: RemoteFs, path: string): Promise<Buffer | null> {
+  try {
+    return await fs.read(path)
+  } catch (err) {
+    if (err instanceof StorageError && err.code === 'NOT_FOUND') return null
+    if (!(await fs.exists(path))) return null
+    throw err
+  }
+}
+
+// ───────── Faster reads (added for QA Tool) ─────────
+
+class PipelineUnavailable extends Error {}
+type RawSftp = {
+  _maxReadLen?: number
+  open(path: string, flags: string, cb: (err: Error | undefined, handle: Buffer) => void): void
+  fstat(handle: Buffer, cb: (err: Error | undefined, st: { size?: number }) => void): void
+  read(handle: Buffer, buf: Buffer, off: number, len: number, pos: number, cb: (err: Error | undefined, bytes: number) => void): void
+  close(handle: Buffer, cb: (err?: Error) => void): void
+}
+const call = <T>(fn: (cb: (err: Error | undefined, v: T) => void) => void) =>
+  new Promise<T>((resolve, reject) => fn((err, v) => (err ? reject(err) : resolve(v))))
+
+/** Pieces asked for at once per file: enough to fill the line, few enough not to swamp the server. */
+const READ_AHEAD = 32
+
+/**
+ * Reads a whole file asking for all its pieces at once. ssh2-sftp-client's get() streams it one piece
+ * (≈32 KB) after another, a round trip each: a 1.4 MB screenshot took ~6 s from India to Mumbai,
+ * a small JSON file 4-5 round trips. Here: open, then size + first piece together, then the rest in
+ * parallel; the close is not waited for. Small files: 2 round trips; large ones: about 3.
+ */
+async function readPipelined(c: SftpClient, path: string): Promise<Buffer> {
+  const sftp = (c as unknown as { sftp?: RawSftp }).sftp
+  if (!sftp || typeof sftp.read !== 'function' || typeof sftp.open !== 'function') throw new PipelineUnavailable()
+  const piece = Math.max(4096, Math.min(sftp._maxReadLen ?? 32_768, 255 * 1024))
+  const handle = await call<Buffer>((cb) => sftp.open(path, 'r', cb))
+  const readAt = (pos: number, len: number) => new Promise<Buffer>((resolve, reject) => {
+    const buf = Buffer.allocUnsafe(len)
+    sftp.read(handle, buf, 0, len, pos, (err, n) => {
+      // End of file comes back as an error with code 1 (EOF): nothing more there.
+      if (err && (err as { code?: unknown }).code !== 1) reject(err)
+      else resolve(buf.subarray(0, err ? 0 : n))
+    })
+  })
+  try {
+    const [st, first] = await Promise.all([call<{ size?: number }>((cb) => sftp.fstat(handle, cb)), readAt(0, piece)])
+    const size = typeof st.size === 'number' ? st.size : -1
+    if (size >= 0 && first.length >= size) return first.subarray(0, size)
+    if (size < 0) {
+      // Size unknown: keep reading one piece at a time until the end (as get() does).
+      const parts = [first]
+      for (let pos = first.length, got = first; got.length; pos += got.length) parts.push(got = await readAt(pos, piece))
+      return Buffer.concat(parts)
+    }
+    const offsets: number[] = []
+    for (let pos = first.length; pos < size; pos += piece) offsets.push(pos)
+    const parts: Buffer[] = new Array(offsets.length)
+    let next = 0
+    await Promise.all(Array.from({ length: Math.min(READ_AHEAD, offsets.length) }, async () => {
+      while (next < offsets.length) {
+        const i = next++
+        const pos = offsets[i]!
+        let got = await readAt(pos, Math.min(piece, size - pos))
+        // A short answer (the server may send less than asked): fetch the rest of that piece.
+        while (got.length < Math.min(piece, size - pos)) {
+          const more = await readAt(pos + got.length, Math.min(piece, size - pos) - got.length)
+          if (!more.length) break
+          got = Buffer.concat([got, more])
+        }
+        parts[i] = got
+      }
+    }))
+    const out = Buffer.concat([first, ...parts])
+    return out.length > size ? out.subarray(0, size) : out
+  } finally {
+    sftp.close(handle, () => undefined) // not waited for: the data is already here
+  }
+}
+
 function toStorageError(what: string, err: unknown): StorageError {
   if (err instanceof StorageError) return err
   const msg = String((err as Error)?.message ?? err)
-  if (NOT_FOUND.test(msg)) return new StorageError('NOT_FOUND', `Not found on the storage server (${what}).`, { cause: err })
+  // SFTP status 2 is "no such file" (the server's message does not always say so).
+  const code = (err as { code?: unknown })?.code
+  if (NOT_FOUND.test(msg) || code === 2 || code === 'ENOENT') return new StorageError('NOT_FOUND', `Not found on the storage server (${what}).`, { cause: err })
   return new StorageError('IO', `The storage server could not complete "${what}".`, { cause: err })
 }
 
