@@ -25,7 +25,7 @@ declare module 'fastify' {
 }
 
 /** Routes that work without signing in. */
-const PUBLIC = new Set(['/api/access/request', '/api/auth/login', '/api/auth/me', '/api/auth/logout', '/api/auth/config', '/api/auth/start', '/api/auth/callback'])
+const PUBLIC = new Set(['/api/ping', '/api/access/request', '/api/auth/login', '/api/auth/me', '/api/auth/logout', '/api/auth/config', '/api/auth/start', '/api/auth/callback'])
 const OAUTH_COOKIE = 'qa_oauth'
 const HINT_COOKIE = 'qa_hint'
 
@@ -69,6 +69,8 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
 
   // Without valid SFTP settings every route answers with what is missing instead of crashing.
   app.addHook('onRequest', async (req, reply) => {
+    // Only the API is guarded here; other paths are the web app's own files (served on a server of your own).
+    if (!req.url.startsWith('/api/')) return
     if (!store || !key) return reply.code(500).send({ message: `The server's storage settings are incomplete: ${configError}` })
     // Everything else needs a signed-in person who is still on the users list.
     const path = req.url.split('?')[0]!
@@ -219,13 +221,13 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
 
   // ───────── Your own profile ─────────
 
-  /** What the tool keeps about you: your entry in the users list, your recent activity, how many comments you wrote. */
+  /** What the tool keeps about you: your entry in the users list, how many comments you wrote, and (admins only) your recent activity. */
   app.get('/api/me', async (req, reply) => {
     try {
       const u = req.user!
       const list = await users!.get()
       const [recent, written] = await Promise.all([
-        activity!.recent(u.email).catch(() => []),
+        u.role === 'admin' ? activity!.recent(u.email).catch(() => []) : Promise.resolve([]),
         comments!.list().then((l) => l.reduce((n, c) => n + (c.by === u.email ? 1 : 0) + c.replies.filter((r) => r.by === u.email).length, 0)).catch(() => 0),
       ])
       const adder = list.users.find((x) => x.email === u.addedBy)
@@ -350,10 +352,13 @@ export function buildApp(opts: { serverless?: boolean; /** tests: storage in mem
   })
 
   app.get<{ Params: { email: string } }>('/api/users/:email/activity', async (req, reply) => {
-    if (req.user!.email !== req.params.email.toLowerCase() && !adminOnly(req, reply)) return reply
+    // Activity is for admins only (their own included); members and reviewers see none, not even their own.
+    if (!adminOnly(req, reply)) return reply
     try { return await activity!.recent(req.params.email) } catch (e) { return fail(reply, e) }
   })
 
+  // For a load balancer or uptime check: says only that the server is up (no sign-in needed).
+  app.get('/api/ping', async () => ({ ok: true }))
   app.get('/api/health', async () => ({ storage: `${cfg!.host}:${cfg!.basePath}`, healthy: fs!.healthy, chunked: serverless }))
 
   app.get('/api/sheets', async (req, reply) => {

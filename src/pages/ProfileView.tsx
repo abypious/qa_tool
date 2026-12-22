@@ -48,7 +48,7 @@ export function ProfileView() {
       <h1 className="text-[26px]">Your profile</h1>
       <p className="mt-1 text-muted">What the QA Tool keeps about you. {me.role === 'admin' ? 'Change names and roles on the Users page.' : 'To change your name or role, ask an admin.'}</p>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+      <div className={cx('mt-6 grid gap-6', me.role === 'admin' ? 'lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]' : 'max-w-2xl')}>
         <div className="space-y-6">
           <section className="rounded-3xl border border-line p-6" aria-label="Your details">
             <div className="flex items-center gap-4">
@@ -80,11 +80,14 @@ export function ProfileView() {
           </section>
         </div>
 
-        <section className="min-w-0 rounded-3xl border border-line p-6" aria-label="Your activity">
-          <h2 className="font-medium">Your activity</h2>
-          <p className="text-xs text-faint">This month and last</p>
-          <ActivityList email={me.email} items={me.activity} />
-        </section>
+        {/* Activity is shown to admins only. */}
+        {me.role === 'admin' && (
+          <section className="min-w-0 rounded-3xl border border-line p-6" aria-label="Your activity">
+            <h2 className="font-medium">Your activity</h2>
+            <p className="text-xs text-faint">This month and last</p>
+            <ActivityList email={me.email} items={me.activity} />
+          </section>
+        )}
       </div>
 
       {deleting && <DeleteDialog me={me} onClose={() => setDeleting(false)} />}

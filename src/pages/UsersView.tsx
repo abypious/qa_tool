@@ -7,7 +7,7 @@ import { declineAccessRequest, listAccessRequests, listUsers, removeUser, saveUs
 import { ENVIRONMENTS, loadClients } from '../lib/clients.ts'
 import { Button, ConfirmDialog, cx, Dialog, Field, IconButton, inputCls, Toast, Skeleton, SkeletonRows, SortTh, sortRows, useSort } from '../components/ui.tsx'
 
-/** People who may sign in, and what each of them did. Admins manage the list; everyone sees their own activity. */
+/** People who may sign in, and what each of them did. Admins only: others see a note (the server refuses them too). */
 export function UsersView() {
   const me = useMe()!
   const admin = me.role === 'admin'
@@ -49,7 +49,7 @@ export function UsersView() {
             <p className="mt-1 max-w-3xl text-muted">
               {admin
                 ? 'Only the people listed here can sign in, with the Google account of that email. Their names are the owner list on sheets and library steps.'
-                : 'Only an admin can add or remove people. Below is what you did in the QA Tool.'}
+                : 'Only admins can see the people who use the QA Tool and their activity.'}
             </p>
           </div>
           {admin && <Button variant="primary" icon={<Plus size={18} />} onClick={() => setEditing('new')}>Add person</Button>}
@@ -130,7 +130,6 @@ export function UsersView() {
             )}
           </>
         )}
-        {!admin && <ActivityList email={me.email} />}
       </div>
       {admin && rows && <Pager {...paged.pager} noun={['person', 'people']} footer className="rounded-bl-3xl px-8" />}
       </div>

@@ -160,10 +160,13 @@ export function Home({ view, initialClient }: { view: 'home' | 'library' | 'clie
           <NavItem active={view === 'home'} icon={<HomeIcon size={18} />} onClick={() => go({ page: 'home' })}>Home</NavItem>
           <NavItem active={view === 'library'} icon={<BookOpen size={18} />} onClick={() => go({ page: 'library' })}>Step library</NavItem>
           <NavItem active={view === 'clients'} icon={<Building2 size={18} />} onClick={() => go({ page: 'clients' })}>Client list</NavItem>
-          <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>
-            {me.role === 'admin' ? 'Users' : 'My activity'}
-            {accessAsks > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white" title={`${accessAsks} access request${accessAsks === 1 ? '' : 's'}`}>{accessAsks}</span>}
-          </NavItem>
+          {/* Users and their activity: admins only. */}
+          {me.role === 'admin' && (
+            <NavItem active={view === 'users'} icon={<UsersIcon size={18} />} onClick={() => go({ page: 'users' })}>
+              Users
+              {accessAsks > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white" title={`${accessAsks} access request${accessAsks === 1 ? '' : 's'}`}>{accessAsks}</span>}
+            </NavItem>
+          )}
           <NavItem active={view === 'resolve'} icon={<ShieldAlert size={18} />} onClick={() => go({ page: 'resolve' })}>
             Resolver
             {toResolve + openComments > 0 && <span className="ml-auto rounded-full bg-part px-2 text-xs leading-5 font-medium text-white">{toResolve + openComments}</span>}

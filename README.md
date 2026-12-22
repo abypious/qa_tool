@@ -59,9 +59,9 @@ That server refuses folder renames, so nothing relies on renaming. Deleting a sh
 
 Everyone signs in with Google, and only the emails on the **Users** page (under Client list) can get in. The server checks every API call, so the data is protected even if someone calls the API directly.
 
-- **Admins** add or remove people, set their name (it becomes their owner name on sheets and library steps) and see each person's activity: sign-ins, sheets created / edited / deleted / exported, client list and library changes, and user changes. **Members** see their own activity.
+- **Admins** add or remove people, set their name (it becomes their owner name on sheets and library steps) and see each person's activity: sign-ins, sheets created / edited / deleted / exported, client list and library changes, and user changes. **Only admins see activity**: members and reviewers see none, not even their own. The server refuses them too.
 - The list is `users.json` in the SFTP folder; activity is under `activity/<person>/<yyyy-mm>.json`.
-- **Your profile** (top right → Your profile, `#/profile`): everyone, reviewers included, sees what the tool keeps about them (name, Google account, role, who added them and when, last sign-in, comments written, sheets owned) and their recent activity, and choose their **picture**: one of 12 calm scenes drawn in the app (`src/components/Avatar.tsx`; nothing is loaded from outside), picked from their email until they choose. **Delete my details** (type your email to confirm) removes their users-list entry, activity history, saved Google Drive sign-in and any access request, and signs them out; their comments stay as "Former user"; sheets and library steps stay. Admins from `ADMIN_EMAILS`, and the only admin, cannot delete themselves.
+- **Your profile** (top right → Your profile, `#/profile`): everyone, reviewers included, sees what the tool keeps about them (name, Google account, role, who added them and when, last sign-in, comments written, sheets owned; admins also their recent activity), and choose their **picture**: one of 12 calm scenes drawn in the app (`src/components/Avatar.tsx`; nothing is loaded from outside), picked from their email until they choose. **Delete my details** (type your email to confirm) removes their users-list entry, activity history, saved Google Drive sign-in and any access request, and signs them out; their comments stay as "Former user"; sheets and library steps stay. Admins from `ADMIN_EMAILS`, and the only admin, cannot delete themselves.
 - **Review page and ticket comment:** every sheet has a review page at `#/review/<sheet id>`: read-only, with comments and **Download report**. Admins and members get it too, with **Edit sheet** and Resolve on comments. **Share** in the sheet editor has a **Ticket comment** to copy into the ticket after QA ("Please find the updated Testcase Document <review link> …"); it can be edited before copying, or just the link copied. Someone not signed in signs in first and lands on the same page; a reviewer only gets sheets of their own clients.
 - **Client reviewers** see only their client's sheets (passwords, tokens and connection details hidden), comment on them, and can **Download report** on a sheet: an Excel file with a Summary tab (details, results, results by step, failed and partially passed cases, comment count), the sheet as shared with its screenshot tabs, and a Comments tab with replies. It is built in their browser from what they can already see.
 - **Requesting access:** someone who signs in with a Google account that isn't on the list gets a "Request access" form (their email comes from Google; they give their name and a reason). Admins see the requests on **Users** (with a count on the menu item) and either **Approve…** (choose the role, and clients for a reviewer) or **Decline**. The pass that lets them send a request lasts 30 minutes and can't be used to sign in.
@@ -113,7 +113,85 @@ The **Step library** page has two parts, kept apart:
 - **Mapping Check**: import the client mapping sheet using the OIP Mapping Studio importer (`~/Documents/Mapping/shared`), list every destination field in its own tab, compare it with the actual payload (`comparePayloads`), and turn filter, grouping and sum rules into TC_REQ cases.
 - **Redmine**: fetch the ticket subject, description and comments by ticket number through the Redmine REST API, using an API key.
 - **OIP admin API**: read a job's step list (`stepRest/getStep?jobDetailId=`) and job settings directly, instead of working them out from step history.
-- **Step history without the VPN**: needs a small relay on a machine that stays on the VPN.
+- **Step history without the VPN**: comes with running the tool on a server in the same network (see Deploying on your own server).
+
+## Deploying on your own server
+
+Run the QA Tool on a server inside the same network as OIP's step history. The server then reads step history directly (`STEP_HISTORY_URL`), with no VPN on anyone's laptop. One process serves both the web app and the API.
+
+**Needs:** Node.js 20.6 or newer, access from the server to the SFTP folder and to step history, and an HTTPS address (for example `https://qa.example.com`) through nginx or a load balancer.
+
+**1. Build** (on the server, or on any machine with the repo):
+
+```bash
+npm ci
+npm run build:server      # makes build/: server.cjs (the API, all dependencies inside) + dist/ (the web app)
+```
+
+Copy the `build/` folder to the server; nothing else is needed there. `VITE_GOOGLE_CLIENT_ID`, if you use it, is read at this step.
+
+**2. Settings:** put a `.env` next to `server.cjs`, with the variables from [.env.example](.env.example):
+- the `SFTP_*` variables;
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`;
+- `ADMIN_EMAILS`;
+- `STEP_HISTORY_URL`;
+- `APP_ORIGINS=https://qa.example.com` (the address people open);
+- `SESSION_SECRET`: set your own with `openssl rand -hex 32`.
+
+**3. Start:**
+
+```bash
+cd build && node --env-file=.env server.cjs      # listens on 127.0.0.1:8788 (HOST / PORT to change)
+```
+
+To keep it running and start it with the server, use systemd, e.g. `/etc/systemd/system/qa-tool.service`:
+
+```ini
+[Unit]
+Description=QA Tool
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/qa-tool/build
+ExecStart=/usr/bin/node --env-file=.env server.cjs
+Restart=always
+User=qatool
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl enable --now qa-tool`, and read its logs with `journalctl -u qa-tool -f`.
+
+**4. HTTPS in front**, e.g. nginx:
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name qa.example.com;
+  # ssl_certificate / ssl_certificate_key …
+  client_max_body_size 80m;               # screenshots and workbooks
+  location / {
+    proxy_pass http://127.0.0.1:8788;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+  }
+}
+```
+
+**5. Google sign-in:** in Google Cloud Console → Credentials → the OAuth client:
+- add `https://qa.example.com` under Authorized JavaScript origins;
+- add `https://qa.example.com/api/auth/callback` under Authorized redirect URIs.
+
+**6. Check:**
+- `https://qa.example.com/api/ping` answers `{"ok":true}`; it needs no sign-in, so a load balancer can use it.
+- You can sign in, and the sheet list loads.
+- "Step history" on a sheet shows the job's runs.
+
+Notes:
+- Run **one** copy: it keeps the sheet list in memory between requests, which makes it faster than Vercel's mode.
+- To update: `git pull`, `npm ci`, `npm run build:server`, copy `build/` (keep your `.env`), then `sudo systemctl restart qa-tool`.
 
 ## Deploying on Vercel
 

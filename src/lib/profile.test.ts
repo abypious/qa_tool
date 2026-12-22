@@ -55,6 +55,19 @@ describe('own profile and deleting your details', () => {
     expect((await app.inject({ url: '/api/me' })).statusCode).toBe(401)
   })
 
+  it('shows activity to admins only, not even your own otherwise', async () => {
+    // The admin's own changes (adding people, a sheet) are in their activity.
+    expect(((await app.inject({ url: '/api/me', headers: admin() })).json().activity as unknown[]).length).toBeGreaterThan(0)
+    expect((await app.inject({ url: '/api/users/admin@team.com/activity', headers: admin() })).statusCode).toBe(200)
+    expect((await app.inject({ url: '/api/users/member@team.com/activity', headers: admin() })).statusCode).toBe(200)
+    // Members and reviewers: none, their own included.
+    for (const who of ['member@team.com', 'rev@client.com']) {
+      expect((await app.inject({ url: '/api/me', headers: session(who) })).json().activity).toEqual([])
+      expect((await app.inject({ url: `/api/users/${who}/activity`, headers: session(who) })).statusCode).toBe(403)
+      expect((await app.inject({ url: '/api/users/admin@team.com/activity', headers: session(who) })).statusCode).toBe(403)
+    }
+  })
+
   it('saves your chosen picture (only known ones), shown wherever you appear', async () => {
     const h = session('member@team.com')
     expect((await app.inject({ method: 'PUT', url: '/api/me/avatar', headers: h, payload: { avatar: 'https://evil.example/x.png' } })).statusCode).toBe(400)
@@ -107,5 +120,21 @@ describe('own profile and deleting your details', () => {
     const r = await app.inject({ method: 'DELETE', url: '/api/me', headers: session('member@team.com'), payload: { confirm: 'member@team.com' } })
     expect(r.statusCode).toBe(200)
     expect((await app.inject({ url: '/api/sheets/sheetaa1', headers: admin() })).statusCode).toBe(200)
+  })
+})
+
+describe('running on a server of your own', () => {
+  it('answers /api/ping without sign-in, keeps the rest of the API closed, and leaves other paths to the web app', async () => {
+    process.env.SESSION_SECRET = 'test-secret'
+    const { app } = buildApp({ testFs: memFs(), stepHistory: new StepHistory('') })
+    try {
+      const ping = await app.inject({ url: '/api/ping' })
+      expect([ping.statusCode, ping.json()]).toEqual([200, { ok: true }])
+      expect((await app.inject({ url: '/api/health' })).statusCode).toBe(401) // shows the storage address: signed-in only
+      expect((await app.inject({ url: '/api/sheets' })).statusCode).toBe(401)
+      expect((await app.inject({ url: '/api/sheets?x=/assets/' })).statusCode).toBe(401)
+      // Not an API path: not refused by the sign-in check (the web app's files are served there).
+      expect((await app.inject({ url: '/index.html' })).statusCode).toBe(404)
+    } finally { delete process.env.SESSION_SECRET; await app.close() }
   })
 })
